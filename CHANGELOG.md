@@ -7,6 +7,24 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.46.3] — 2026-12-05
+
+Security patch on the v0.46 line: v0.46.2 plus wasmtime 51.0.1 and url
+2.5.9, cut from `release/0.46`. No change to witness's Rust source. Features
+merged on main since v0.46.0 are not in it.
+
+### Security
+
+- `wasmtime` and `wasmtime-wasi` 50.0.3 -> 51.0.1, cranelift 0.137.3 ->
+  0.138.1 (Cargo.toml range `50` -> `51.0.1`, Cargo.lock), for
+  RUSTSEC-2026-0633 to -0644 and -0646 to -0648: the 15 advisories
+  `cargo audit` reported against v0.46.2's lockfile (RUSTSEC-2026-0645
+  affects only 51.0.0). wasmtime ships in the `witness` binary and runs
+  `witness run` and `witness all`. Same change as #426 on main.
+- `url` 2.5.8 -> 2.5.9 and `form_urlencoded` 1.2.2 -> 1.2.3 in all three
+  committed lockfiles, for RUSTSEC-2026-0592 (stack overflow in
+  `Url::origin()` on nested `blob:` URLs). Backport of #408.
+
 ## [0.46.2] — 2026-11-21
 
 Re-cut of v0.46.1. The v0.46.1 tag exists but has no GitHub Release and no
