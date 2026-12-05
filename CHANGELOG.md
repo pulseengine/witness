@@ -9,6 +9,19 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- `wasmtime` and `wasmtime-wasi` 50.0.3 -> 51.0.1, cranelift 0.137.3 ->
+  0.138.1 (Cargo.toml range `50` -> `51.0.1`, Cargo.lock), for
+  RUSTSEC-2026-0633 to -0644 and -0646 to -0648: 15 advisories that
+  `cargo audit` reports against witness's lockfile. RUSTSEC-2026-0645, the
+  sixteenth in that range, affects only 51.0.0, which witness never
+  locked. wasmtime is a
+  normal dependency under the default `runtime` feature, so it ships in the
+  released `witness` binary that `witness run` and `witness all` use.
+  v0.46.2 and earlier ship 50.0.3. wasmtime 51's default feature set is
+  unchanged, so the explicit list (the defaults minus `cache`) stays as it
+  is. The CI wasmtime CLI, which runs the component and recheck controls,
+  moves to v51.0.1 as well.
+
 - Every committed `Cargo.lock` is audited. The 13 verdict crates now commit
   their `Cargo.lock` (generated with cargo 1.98.1, the verdict-suite
   toolchain) and `build.sh` builds with `--locked`, as do the witness-delta
