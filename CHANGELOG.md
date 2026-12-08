@@ -7,6 +7,12 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `serde_json` 1.0.151/1.0.154 -> 1.0.157 in Cargo.lock,
+  crates/witness-component/Cargo.lock and crates/witness-viz/Cargo.lock (lock
+  only), for RUSTSEC-2026-0649, -0650 and -0659. Same change as #429 on main.
+
 ## [0.46.3] — 2026-12-05
 
 Security patch on the v0.46 line: v0.46.2 plus wasmtime 51.0.1 and url
