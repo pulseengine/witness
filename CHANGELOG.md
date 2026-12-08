@@ -9,6 +9,11 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- `serde_json` 1.0.151/1.0.154 -> 1.0.157 in Cargo.lock,
+  crates/witness-component/Cargo.lock and crates/witness-viz/Cargo.lock (lock
+  only), for RUSTSEC-2026-0649, -0650 and -0659. `cargo audit` reported all three
+  against each of those lockfiles; after the bump it reports 0.
+
 - `wasmtime` and `wasmtime-wasi` 50.0.3 -> 51.0.1, cranelift 0.137.3 ->
   0.138.1 (Cargo.toml range `50` -> `51.0.1`, Cargo.lock), for
   RUSTSEC-2026-0633 to -0644 and -0646 to -0648: 15 advisories that
