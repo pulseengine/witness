@@ -7,6 +7,11 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.46.4] — 2026-12-09
+
+Security patch on the v0.46 line: v0.46.3 plus serde_json 1.0.157, cut from
+`release/0.46`. No change to witness's Rust source.
+
 ### Security
 
 - `serde_json` 1.0.151/1.0.154 -> 1.0.157 in Cargo.lock,
