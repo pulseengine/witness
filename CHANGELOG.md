@@ -143,6 +143,10 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
   (macos-latest) not green", or comments on it if it is open. Linux stays the
   merge gate.
 
+- Self-hosted jobs in `ci.yml` and `claim-check.yml` allowlist events: only
+  push and same-repo PRs run self-hosted. Every other event, fork PRs and a
+  future `merge_group` included, runs on GitHub-hosted runners.
+
 - Dependabot resumes on the fleet template: one entry per ecosystem with
   `directories:`, monthly on the 1st at 02:00 UTC, at most 2 open PRs, a
   7-day cooldown, the wasmtime lockstep group first, then a minor-patch
