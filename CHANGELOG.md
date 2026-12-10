@@ -136,6 +136,13 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Hosted macOS is off the merge gate (owner decision macos-off-gate,
+  2026-12-10). `Test (macos-latest)` leaves the PR matrix in ci.yml and runs
+  in the new macos.yml on push to main, nightly (03:41 UTC) and dispatch. A
+  red run or a runner no-show (cancelled) opens the issue "macOS CI: Test
+  (macos-latest) not green", or comments on it if it is open. Linux stays the
+  merge gate.
+
 - Dependabot resumes on the fleet template: one entry per ecosystem with
   `directories:`, monthly on the 1st at 02:00 UTC, at most 2 open PRs, a
   7-day cooldown, the wasmtime lockstep group first, then a minor-patch

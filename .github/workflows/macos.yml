@@ -1,0 +1,68 @@
+name: macOS
+
+# Hosted macOS is not a merge gate (owner decision macos-off-gate,
+# 2026-12-10). Hosted macOS jobs queue for hours and get cancelled with 0
+# steps, so the Linux jobs in ci.yml gate every PR, and macOS runs here
+# after the fact: on every push to main, nightly, and on dispatch. A red
+# run or a runner no-show opens an issue, or comments on the open one.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 03:41 UTC nightly, off the hour to dodge the cron rush.
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test:
+    name: Test (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master; toolchain pinned below
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --all-targets --locked
+
+  report:
+    name: Report macOS result
+    needs: [test]
+    # always(): a cancelled test (runner no-show) must still be reported.
+    if: always() && needs.test.result != 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the macOS CI issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          title="macOS CI: Test (macos-latest) not green"
+          body="Result: \`$RESULT\` on \`$SHA\` ($EVENT). Run: $RUN_URL
+
+          \`cancelled\` usually means the hosted runner never started (0 steps). macOS is off the merge gate; this issue is how a macOS-only regression is seen."
+          num=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
