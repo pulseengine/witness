@@ -165,7 +165,8 @@ jobs:
         include:
           - os: ubuntu-24.04
           # Stays on ubuntu-latest equivalents: smithy is Linux x86_64 only.
-          - os: macos-latest
+          # macOS runs off the merge gate in macos.yml (push to main, nightly,
+          # dispatch); a red run or a runner no-show opens an issue.
           - os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
