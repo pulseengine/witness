@@ -20,10 +20,11 @@ env:
 jobs:
   fmt:
     name: Format
-    # Routes fork PRs to GitHub-hosted runners by default. This is NOT a security
+    # Self-hosted only for push and same-repo PRs (an allowlist); fork PRs,
+    # merge_group and every other event use GitHub-hosted. This is NOT a security
     # boundary: a fork PR can edit this file. Isolation is enforced by the org's
     # smithy runner-group policy and fork-PR approval (pulseengine/warte#35).
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Pinned (not @stable) so a moving stable can't surface rustfmt
@@ -35,6 +36,13 @@ jobs:
           toolchain: 1.97.0
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - name: Self-hosted runners use the push / same-repo PR allowlist
+        run: tools/check-runner-guard.sh
+      - name: Planted denylist guard must fail the runner-guard check
+        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        with:
+          manifest: ci-controls.toml
+          only: runner-guard-denylist
 
   # witness#327: the artifact graph is gated. `rivet validate` fails on a
   # broken link, an unknown type or a malformed artifact. The plant step runs
@@ -47,7 +55,7 @@ jobs:
     name: Rivet validate
     # Same fail-closed routing as Format: fork PRs go to GitHub-hosted runners
     # (plant executes the manifest's run commands).
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     env:
       RIVET_REV: a9ca696643dde6299fa54cd9fd430ab66ec6ed03 # rivet v0.38.0
@@ -90,7 +98,7 @@ jobs:
   # below applies the same checker to the verdict suite's real evidence.
   report-schema-fixtures:
     name: Report schemas (fixtures)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       RUSTFLAGS: ""
@@ -228,7 +236,7 @@ jobs:
 
   deny:
     name: Cargo Deny
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master; toolchain pinned below
@@ -258,7 +266,7 @@ jobs:
     # 2026-11-08 (smithy ansible/group_vars/all.yml, meld#571), which parses
     # CVSS 4.0 advisories; the version check below fails the job if an older
     # cargo-audit is ever the one `cargo audit` resolves to.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master; toolchain pinned below
@@ -310,7 +318,7 @@ jobs:
 
   mutants:
     name: Mutation testing (informational)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lean-mem"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","lean-mem"]') || 'ubuntu-24.04' }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     continue-on-error: true
     steps:
@@ -495,7 +503,7 @@ jobs:
 
   schemas:
     name: Schemas — validate verdict evidence against shipped JSON Schema docs
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     # v0.10.0 item 5 — published schemas live at docs/schemas/. CI proves
     # the verdict suite's report.json / predicate.json files match the
     # schema each declares. Gating since 2026-11-18: it was
