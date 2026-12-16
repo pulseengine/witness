@@ -143,9 +143,12 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
   (macos-latest) not green", or comments on it if it is open. Linux stays the
   merge gate.
 
-- Self-hosted jobs in `ci.yml` and `claim-check.yml` allowlist events: only
-  push and same-repo PRs run self-hosted. Every other event, fork PRs and a
-  future `merge_group` included, runs on GitHub-hosted runners.
+- Runner guard as an allowlist (push, same-repo PR) on all 9 self-hosted
+  `runs-on` lines in `ci.yml`, `claim-check.yml` and `hostname-scan.yml` (now
+  identical to temper's template). Every other event runs on GitHub-hosted
+  runners. `tools/check-runner-guard.sh`, run in the Format job, fails on any
+  self-hosted `runs-on` without that exact condition, and on none found; plant
+  control `runner-guard-denylist` checks it rejects the denylist form.
 
 - Dependabot resumes on the fleet template: one entry per ecosystem with
   `directories:`, monthly on the 1st at 02:00 UTC, at most 2 open PRs, a

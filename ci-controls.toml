@@ -217,3 +217,16 @@ plant = "ci-controls/witness-component-report-drift"
 expect = "fail"
 stderr_or_stdout_matches = 'FAIL tests/fixtures/recheck/suite/leap_year report-text: output differs'
 timeout = 120
+
+# The runner guard is an allowlist: self-hosted only for push, or for a
+# pull_request whose head repo is this repository. The plant puts the old
+# denylist form (`github.event_name != 'pull_request' || ...`) back into
+# claim-check.yml; tools/check-runner-guard.sh must reject it by file:line.
+[[control]]
+id = "runner-guard-denylist"
+check = "Format"
+run = "tools/check-runner-guard.sh"
+plant = "ci-controls/runner-guard-denylist"
+expect = "fail"
+stderr_or_stdout_matches = 'FAIL \.github/workflows/claim-check\.yml:18: self-hosted runs-on without the push / same-repo PR allowlist'
+timeout = 60

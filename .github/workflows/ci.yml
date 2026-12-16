@@ -36,6 +36,13 @@ jobs:
           toolchain: 1.97.0
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - name: Self-hosted runners use the push / same-repo PR allowlist
+        run: tools/check-runner-guard.sh
+      - name: Planted denylist guard must fail the runner-guard check
+        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        with:
+          manifest: ci-controls.toml
+          only: runner-guard-denylist
 
   # witness#327: the artifact graph is gated. `rivet validate` fails on a
   # broken link, an unknown type or a malformed artifact. The plant step runs
