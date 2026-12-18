@@ -7,6 +7,13 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `wasmtime` and `wasmtime-wasi` 51.0.1 -> 51.0.2 (Cargo.toml range raised to
+  51.0.2, Cargo.lock), cranelift 0.138.1 -> 0.138.2, for RUSTSEC-2026-0691,
+  -0692 and -0693: a guest could abort the host, corrupt host memory or make
+  it panic. Same dependency change as #455 on main.
+
 ## [0.46.4] — 2026-12-09
 
 Security patch on the v0.46 line: v0.46.3 plus serde_json 1.0.157, cut from
