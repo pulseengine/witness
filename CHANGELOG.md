@@ -14,6 +14,8 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
   -0693: a guest could abort the host, corrupt host memory or make it panic.
   `cargo audit` on the root Cargo.lock goes from 3 vulnerabilities to 0. No
   other committed Cargo.lock carries wasmtime.
+- varve.toml pins covalent 2026.12.5 (was 2026.11.10). Its dispatched wasmtime
+  is 51.0.2 (was 50.0.1, in the affected range of the same three advisories).
 - `serde_json` 1.0.151/1.0.154 -> 1.0.157 in Cargo.lock,
   crates/witness-component/Cargo.lock and crates/witness-viz/Cargo.lock (lock
   only), for RUSTSEC-2026-0649, -0650 and -0659. `cargo audit` reported all three
