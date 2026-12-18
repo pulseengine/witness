@@ -16,6 +16,10 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
   other committed Cargo.lock carries wasmtime.
 - varve.toml pins covalent 2026.12.5 (was 2026.11.10). Its dispatched wasmtime
   is 51.0.2 (was 50.0.1, in the affected range of the same three advisories).
+- CI installs the wasmtime CLI v51.0.2 (was v50.0.3) for the component and
+  recheck jobs; 50.0.3 is in the range of RUSTSEC-2026-0691, -0692 and -0693.
+  The tarball sha256 is pinned and matches the digest GitHub publishes for the
+  release asset.
 - `serde_json` 1.0.151/1.0.154 -> 1.0.157 in Cargo.lock,
   crates/witness-component/Cargo.lock and crates/witness-viz/Cargo.lock (lock
   only), for RUSTSEC-2026-0649, -0650 and -0659. `cargo audit` reported all three

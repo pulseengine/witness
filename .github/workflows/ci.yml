@@ -467,12 +467,12 @@ jobs:
       # Run what we build: the component's reporter exports, called under
       # the wasmtime CLI, must reproduce the committed recheck fixture
       # reports byte for byte (tools/run-witness-component.sh). wasmtime
-      # 50.0.3 matches the embedded wasmtime; the tarball is checked against
+      # 51.0.2 matches the embedded wasmtime; the tarball is checked against
       # the SHA-256 GitHub records for the release asset.
-      - name: Install wasmtime CLI 50.0.3
+      - name: Install wasmtime CLI 51.0.2
         env:
-          WASMTIME_VERSION: v50.0.3
-          WASMTIME_SHA256: c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476
+          WASMTIME_VERSION: v51.0.2
+          WASMTIME_SHA256: e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe
         run: |
           set -euo pipefail
           name="wasmtime-${WASMTIME_VERSION}-x86_64-linux"
@@ -686,10 +686,10 @@ jobs:
         run: rustup target add wasm32-wasip2 --toolchain 1.100.0
       - name: Build witness for wasm32-wasip2 (no runtime)
         run: cargo build --release --locked -p witness-mcdc --no-default-features --target wasm32-wasip2
-      - name: Install wasmtime CLI 50.0.3
+      - name: Install wasmtime CLI 51.0.2
         env:
-          WASMTIME_VERSION: v50.0.3
-          WASMTIME_SHA256: c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476
+          WASMTIME_VERSION: v51.0.2
+          WASMTIME_SHA256: e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe
         run: |
           set -euo pipefail
           name="wasmtime-${WASMTIME_VERSION}-x86_64-linux"
