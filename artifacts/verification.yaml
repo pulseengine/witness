@@ -1216,3 +1216,27 @@ artifacts:
         target: REQ-021
       - type: produced-by
         target: AS-001
+
+  - id: TEST-REQ-085
+    type: test-case
+    title: Eliminated branches without a usable evidence reference fail object-disposition
+    description: >
+      Unit tests in object_disposition.rs cover missing, malformed and
+      other-module and other-branch references, unknown tools and synth@
+      claims, named premises, a manifest without a module hash, the wording for
+      a valid reference, and an unknown schema tag. The CLI tests
+      (crates/witness/tests/object_disposition_cli.rs) run the binary on synth's
+      v0.45.0 prov396 sidecar with one entry edited to eliminated-constant and
+      check the exit code. Not covered: a real synth emission with that kind
+      (none exists yet), and whether a referenced proof holds.
+    tags: [verification, object-traceability, v0.47]
+    fields:
+      method: automated-test
+      steps:
+        - run: cargo test -p witness-mcdc-core --lib object_disposition
+        - run: cargo test -p witness-mcdc --test object_disposition_cli
+    links:
+      - type: verifies
+        target: REQ-085
+      - type: produced-by
+        target: AS-001

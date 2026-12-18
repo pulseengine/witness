@@ -7,6 +7,32 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `witness object-disposition` no longer reports an
+  `eliminated-constant` entry as `justified-infeasible` (#458, REQ-085).
+  `scry_evidence` must read
+  `<tool>@<version>;module-sha256=<sha256>;func=<n>;offset=<n>`, optionally
+  followed by `;premises-sha256=<sha256>`. The tool must be `ordeal`, the
+  module hash must match the manifest's `original_module_sha256`, and `func`
+  and `offset` must be the entry's own, so one reference cannot cover another
+  branch. Without that the branch is `eliminated-unjustified`, listed as a GAP,
+  and the exit code is 1. A `synth@` reference is a gap too: it is the
+  compiler's claim, not a proof. With a usable reference the branch is
+  `eliminated-referenced`: "referenced, not checked by witness". A map whose
+  `schema` is not `synth-provenance-v1` is rejected. The format is agreed with
+  synth, which does not emit references yet.
+- **Breaking:** the object-disposition report schema is now
+  `witness-object-disposition-v2`, and
+  `witness_core::object_disposition::reconcile` takes the module hash and
+  returns a `Result`.
+- **For gale and other users of object-disposition:** maps without
+  `eliminated-constant` entries keep their verdicts and exit code. The text
+  summary line has new columns (`eliminated-unjustified`,
+  `eliminated-referenced` in place of `justified-infeasible`): regenerate
+  committed reports, and update text that quotes the old line and anything
+  that parses it or the v1 schema tag.
+
 ### Security
 
 - `wasmtime` and `wasmtime-wasi` 51.0.1 -> 51.0.2 (workspace floor raised to
@@ -690,6 +716,10 @@ source→(rustc)→WASM→(synth)→object MC/DC chain (#109, REQ-061, FEAT-044)
 `0 no-provenance` invariant (verified in this cycle). The verdict logic is exercised on
 a real synth emission carrying all four disposition kinds (preserved, folded, split,
 and the reachability-only fields), not a hand-authored map.
+
+> **Correction (2026-12-19, #458).** The real synth emission carries three
+> disposition kinds (preserved, folded, split), not four. `eliminated-constant`
+> was exercised only by a unit test with a hand-written map.
 
 ## [0.38.0] — 2026-06-24
 
