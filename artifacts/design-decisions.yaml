@@ -1789,3 +1789,23 @@ artifacts:
         target: REQ-078
       - type: produced-by
         target: AS-001
+
+  - id: DEC-050
+    type: design-decision
+    title: "An eliminated branch is a gap or referenced, never justified by witness (amends DEC-047)"
+    status: accepted
+    description: "witness#458. The justified-infeasible verdict of DEC-047 is replaced by eliminated-unjustified (a gap, exit 1) and eliminated-referenced (exit 0, 'referenced, not checked by witness'). scry_evidence stays a string on the synth-provenance-v1 wire, with the form <tool>@<major.minor.patch>;module-sha256=<64 lowercase hex>;func=<n>;offset=<n>[;premises-sha256=<64 lowercase hex>]. synth provides the map and agreed to this format on 2026-12-19 (seam synth-witness/provenance-map). The module hash covers the input bytes func and offset refer to and must equal the manifest's original_module_sha256; func and offset must equal the entry's own join key. witness accepts ordeal as the tool; scry is not accepted because no producer emits a scry reference yet, and adding it is a separate decision that sets a minimum version. synth@ marks a plain constant fold without a proof and is a gap, as is any unknown tool. premises-sha256 covers the wsc.facts section a proof assumes; synth must give it when facts were used, and witness reports whether it is there but cannot tell whether it was needed. The report schema becomes witness-object-disposition-v2."
+    rationale: "A tool version and a module hash say which proof is meant and catch a proof about another module; func and offset stop one reference from covering other branches. They do not show that the proof holds, so witness must not call the branch justified until it can check the proof. Keeping the field a string needs no change to synth's type: synth emits no reference today, so its eliminated-constant entries would be gaps until it does."
+    alternatives: "Keep the opaque reference and print a warning (rejected: the exit code would still be 0). Trust the kind from synth alone (rejected: that is the behaviour being fixed). A structured evidence object (rejected for now: it changes the v1 wire type)."
+    tags: [v0.47, object-traceability, soundness]
+    links:
+      - type: satisfies
+        target: REQ-085
+      - type: refines
+        target: DEC-047
+      - type: produced-by
+        target: AS-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-18T23:16:50Z

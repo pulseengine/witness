@@ -166,8 +166,11 @@ enum Command {
     /// decision-provenance map to produce an object-code-traceable
     /// disposition per branch (the WASM→object source-to-object step).
     /// Joins by the WASM `(func_index, byte_offset)` each manifest branch
-    /// already carries. Splits flag new object obligations; eliminated
-    /// arms are justified-infeasible; folds keep the WASM obligation.
+    /// already carries. Splits flag new object obligations; folds keep the
+    /// WASM obligation. An eliminated arm needs a `scry_evidence` reference
+    /// naming the proof tool, this module's sha256 and the branch. Without one
+    /// it is a gap and the exit code is 1; with one it is reported as
+    /// referenced, not checked by witness.
     ObjectDisposition {
         /// Path to the witness manifest (`*.witness.json`).
         #[arg(long)]
@@ -839,13 +842,23 @@ fn main() -> Result<()> {
             let map_bytes = std::fs::read(&provenance)?;
             let map: witness_core::object_disposition::SynthProvenanceMap =
                 serde_json::from_slice(&map_bytes)?;
-            let report = witness_core::object_disposition::reconcile(&manifest.branches, &map);
+            let report = witness_core::object_disposition::reconcile(
+                &manifest.branches,
+                &map,
+                manifest.original_module_sha256.as_deref(),
+            )?;
             // SAFETY-REVIEW: CLI output channel.
             #[allow(clippy::print_stdout)]
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print!("{}", report.to_text());
+            }
+            if report.unjustified_eliminations() > 0 {
+                // SAFETY-REVIEW: an elimination without a usable evidence
+                // reference is a gap — exit non-zero so CI gates on it.
+                #[allow(clippy::exit)]
+                std::process::exit(1);
             }
         }
         Command::Report {

@@ -119,6 +119,13 @@ pub enum Error {
     #[error("DSSE payload could not be decoded: {0}")]
     PayloadDecode(String),
 
+    /// The `--provenance` map carries a schema tag this witness does not read.
+    #[error("provenance map has schema {found:?}, expected {expected:?}")]
+    ProvenanceSchema {
+        found: String,
+        expected: &'static str,
+    },
+
     #[error("io error")]
     Io(#[from] std::io::Error),
 

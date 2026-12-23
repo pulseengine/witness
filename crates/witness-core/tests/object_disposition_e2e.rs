@@ -37,7 +37,12 @@ fn reconciles_real_synth_v045_provenance() {
         serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).expect("parse the synth sidecar");
     assert_eq!(map.schema, "synth-provenance-v1");
 
-    let report = reconcile(&manifest.branches, &map);
+    let report = reconcile(
+        &manifest.branches,
+        &map,
+        manifest.original_module_sha256.as_deref(),
+    )
+    .expect("the synth sidecar carries the known schema tag");
 
     // (1) THE JOIN IS COMPLETE — every witness branch matched a synth entry.
     // Empirical proof that witness `byte_offset` == synth `instruction_offset`

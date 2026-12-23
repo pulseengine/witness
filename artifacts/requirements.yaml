@@ -1659,3 +1659,24 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-13T20:00:00Z
+
+  - id: REQ-085
+    type: requirement
+    title: object-disposition counts an eliminated branch as a gap unless it carries a usable evidence reference
+    status: implemented
+    description: "witness#458. For an eliminated-constant entry, witness object-disposition shall require scry_evidence to name the proof tool (ordeal) and its version, the sha256 of the analysed module, equal to the manifest's original_module_sha256, and the func_index and instruction_offset of the branch the proof is about, equal to the entry's own. Without that the branch is eliminated-unjustified: listed in the text report with the reason, and the exit code is 1. With it the branch is eliminated-referenced and described as 'referenced, not checked by witness', because witness does not check the proof. A provenance map with a schema tag other than synth-provenance-v1 shall be rejected. Replaces the justified-infeasible verdict of REQ-061 and DEC-047; the report schema is witness-object-disposition-v2. v0.46.4 reported justified-infeasible with exit 0 for nonsense evidence, for no evidence and for an unknown schema tag."
+    tags: [v0.47, object-traceability, soundness, over-claim]
+    fields:
+      category: functional
+      priority: must
+      upstream-ref: "seam:synth-witness/provenance-map"
+    links:
+      - type: refines
+        target: REQ-061
+      - type: produced-by
+        target: AS-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-18T23:16:33Z
+    release: v0.47.0
