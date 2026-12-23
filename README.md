@@ -10,6 +10,15 @@ predicate.
 
 > Known fault: this version can report a decision as fully covered ("full MC/DC") or a condition as "proved" when it isn't. Don't use a "full" or "proved" result from this version as evidence without checking it another way. Known examples from the affected versions: a decision that is returned, stored or passed on, like `a && b && check(c)`, can be "full" although its last condition was never measured. In debug builds this also happens with a plain `a && b && c`. In `if a && b && c`, conditions can be "proved" although the decision never changed. This is not a complete list. There is no fixed release yet. Details: [#358](https://github.com/pulseengine/witness/issues/358).
 
+> **More on returned and stored decisions ([#352](https://github.com/pulseengine/witness/issues/352)):**
+> when a short-circuit decision's *value* is returned or stored rather than
+> branched on (`fn f(..) -> bool { a || b || c }`), rustc gives the first N-1
+> operands a `br_if` but not the last operand, whose value *is* the result.
+> witness instruments branches, so it does not observe the last operand of a
+> short-circuit chain, and the decision can still be reported `FullMcdc` over
+> the conditions it did see. **It can also mark a condition proved by a row
+> pair whose decision outcome did not change.**
+
 > **New here?** [`docs/quickstart.md`](docs/quickstart.md) walks the install
 > through first MC/DC truth table in 10 minutes. [`docs/concepts.md`](docs/concepts.md)
 > defines every term used in this README — *MC/DC, masking, unique-cause,
