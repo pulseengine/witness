@@ -8,18 +8,16 @@ against it, and emits a coverage report you can read, compare, or feed into
 and into [sigil](https://github.com/pulseengine/sigil) as an in-toto coverage
 predicate.
 
-> **Known limitation ([#352](https://github.com/pulseengine/witness/issues/352)):**
+> Known fault: this version can report a decision as fully covered ("full MC/DC") or a condition as "proved" when it isn't. Don't use a "full" or "proved" result from this version as evidence without checking it another way. Known examples from the affected versions: a decision that is returned, stored or passed on, like `a && b && check(c)`, can be "full" although its last condition was never measured. In debug builds this also happens with a plain `a && b && c`. In `if a && b && c`, conditions can be "proved" although the decision never changed. This is not a complete list. There is no fixed release yet. Details: [#358](https://github.com/pulseengine/witness/issues/358).
+
+> **More on returned and stored decisions ([#352](https://github.com/pulseengine/witness/issues/352)):**
 > when a short-circuit decision's *value* is returned or stored rather than
 > branched on (`fn f(..) -> bool { a || b || c }`), rustc gives the first N-1
 > operands a `br_if` but not the last operand, whose value *is* the result.
 > witness instruments branches, so it does not observe the last operand of a
 > short-circuit chain, and the decision can still be reported `FullMcdc` over
 > the conditions it did see. **It can also mark a condition proved by a row
-> pair whose decision outcome did not change.** Executing the verdict modules
-> shows rows that return identical values recorded with different outcomes
-> (`triangle`, `safety_envelope`, `leap_year`). Until #352 is fixed, do not
-> rely on `FullMcdc` or on per-condition `proved` for short-circuit decisions
-> whose value is returned or stored.
+> pair whose decision outcome did not change.**
 
 > **New here?** [`docs/quickstart.md`](docs/quickstart.md) walks the install
 > through first MC/DC truth table in 10 minutes. [`docs/concepts.md`](docs/concepts.md)
@@ -117,9 +115,9 @@ predicate to bitwise arithmetic when the inputs let it. The truth
 tables you see are **the post-codegen reality**, not the source
 shape. The scaffolded leap-year fixture is the canonical example:
 `(year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)` is three
-boolean conditions in source; rustc fuses the third into the same
-chain, and witness reports two. It's correct — just measured at the
-layer where the runtime actually executes. See
+boolean conditions in source, but the third gets no branch of its
+own. Witness reports two and does not measure the third; v0.46.4
+reports the decision as `Partial` (#358). See
 [docs/concepts.md](docs/concepts.md) §3-§4 for the worked example
 and the polarity convention (the truth-table column `c0=T` records
 the wasm `br_if` value, not the source-level condition value).
@@ -190,33 +188,14 @@ The differentiator: where LDRA, VectorCAST, RapiCover, Cantata,
 Bullseye and gcov+gcovr ship percentages and gates, witness ships the
 truth table — and an agent contract over the same surface. Every
 gap-closing test the agent proposes is verifiable: re-run witness, see
-the row appear, see the pair turn from `gap` to `proved`.
+the row appear, see the pair turn from `gap` to `proved`. Because of
+the known fault above, check a `proved` result another way too.
 
-### Current verdict suite
+### Verdict suite
 
-```
-verdict              branches  decisions full      proved  gap   dead   rows
-leap_year            2         1         1/1       2       0     0      4
-range_overlap        0         0         0/0       0       0     0      3   (optimised to bitwise)
-triangle             2         1         1/1       2       0     0      4
-state_guard          3         1         1/1       3       0     0      5
-mixed_or_and         0         0         0/0       0       0     0      5   (optimised to bitwise)
-safety_envelope      4         1         1/1       3       0     0      6
-parser_dispatch      33        7         1/7       9       13    5      6
-httparse             473       67        7/67      28      46    108    40
-nom_numbers          20        3         3/3       6       0     0      28
-state_machine        14        5         4/5       11      1     0      27
-json_lite            165       29        2/29      26      31    33     28
-TOTAL                716       115       21/115    90      91    146
-```
-
-**90 conditions proved across 716 br_ifs in real Rust code**, 21 full
-MC/DC decisions, 146 dead conditions flagged with row-closure
-recommendations the report emits inline. The four real-application
-fixtures (httparse, nom_numbers, state_machine, json_lite) account
-for 672/716 branches and 104/115 decisions. The seven canonical
-fixtures (leap_year through parser_dispatch) provide hand-derivable
-oracle truth tables for verifier confidence.
+Each release's compliance archive contains `verdict-evidence/SUMMARY.txt` with
+the counts for that version. Its "full" and "proved" counts can include wrong
+results; see the known fault at the top of this page.
 
 ### Version history
 

@@ -9,6 +9,12 @@ The register is "Go/Python developer who has never read DO-178C."
 No prior MC/DC theory required; aerospace context arrives in
 section 7 only.
 
+> witness can report a decision as fully covered ("full MC/DC") or a condition
+> as "proved" when it isn't. Don't use either result as evidence without
+> checking it another way. See the known fault at the top of the
+> [README](../README.md) and
+> [#358](https://github.com/pulseengine/witness/issues/358).
+
 ## 1. The 60-second pitch
 
 `witness` is a coverage tool. You give it a WebAssembly module; it
@@ -37,7 +43,7 @@ field looks like jargon.
 | Term | Plain-English definition | Example | Landed |
 |------|-------------------------|---------|--------|
 | **decision** | A complete Boolean expression the program evaluates to one outcome — typically the controlling expression of an `if`, `while`, or `match` arm guard. | `(year % 4 == 0 && year % 100 != 0) \|\| year % 400 == 0` is one decision with three conditions. | v0.6.0 |
-| **condition** | One Boolean operand inside a decision. Counted per surviving operand *after rustc optimisation* — that may be fewer than the source has. | In the leap-year predicate the report shows two conditions; rustc fuses the `% 400 == 0` check into the same `br_if` chain. | v0.6.0 |
+| **condition** | One Boolean operand inside a decision. Counted per surviving operand *after rustc optimisation* — that may be fewer than the source has. | In the leap-year predicate the report shows two conditions; the `% 400 == 0` check gets no branch of its own, so witness does not measure it. | v0.6.0 |
 | **branch** | A single Wasm `br_if` (or `if/else` arm, or `br_table` arm) the instrumenter inserted a counter at. One branch entry per surviving short-circuit jump. Numbered globally in the manifest as `branch 0`, `branch 1`, … | A two-condition `&&` chain compiles to two `br_if`s → two branches. | v0.1.0 |
 | **row / truth table** | One execution of the decision recorded as a `(condition values, outcome)` tuple. The truth table is the union of rows seen across the run. Row ids start at 0. | `row 0: {c0=F} -> F` — one execution that short-circuited at the first condition. | v0.6.0 (schema), v0.6.1 (real captures) |
 | **outcome** | The Boolean value the whole decision evaluated to on that row. `T`, `F`, or `?` (decision started but the function returned mid-chain). | `row 1: {c0=T, c1=T} -> T`. | v0.6.0 |
@@ -48,7 +54,7 @@ field looks like jargon.
 | **br-table-arm interpretation** | Special case: the decision is a Wasm `br_table` (jump table) where each "condition" is an arm. Independent-effect doesn't apply; witness reports per-arm hit/miss instead. | `match` over an integer compiles to `br_table` → arms tracked, not Boolean MC/DC. | v0.9.7 |
 | **short-circuit** | Rust's `&&` and `\|\|` stop evaluating after the outcome is determined. The remaining conditions never run. Witness records this as a `*` (don't-care) in the row's evaluated map — the row only carries values for conditions that actually executed. | `false && expensive()` — `expensive()` never runs; only `c0=F` is recorded. | v0.6.0 |
 | **don't-care (`*`)** | A condition that did not execute on this row, displayed as `*` or simply omitted from the row's `evaluated` map. NOT "we don't know" — "the runtime never reached it." | `row 0: {c0=F} -> F` — c1 short-circuited, no `*` printed because the table only lists evaluated cells. | v0.6.0 |
-| **proved** | Status: this condition has a witness pair under masking MC/DC. | `c0 (branch 0): proved via rows 0+1 (masking)`. | v0.6.0 |
+| **proved** | Status: witness found a pair for this condition under masking MC/DC. The pair can be wrong (#358). For a `br-table-arm` it means only that the arm was taken. | `c0 (branch 0): proved via rows 0+1 (masking)`. | v0.6.0 |
 | **gap** | Status: condition was evaluated in at least one row, but no proving pair exists yet. The reporter prints a closure recommendation: a row vector that would close the gap. | `c1 (branch 1): GAP — try a row {c0=T, c1=T} (outcome must differ from row 4)`. | v0.6.0 |
 | **dead** | Status: condition was never evaluated in any row. Either the runtime never reached it, or it's permanently short-circuited by upstream conditions in the rows you ran. | `c2 (branch 11): DEAD — never evaluated in any row`. | v0.6.0 |
 | **chain_kind** | Wasm-level classification of a decision's `br_if` chain. `And` = every br_if branches on FALSE (the standard `&&` lowering); `Or` = every br_if branches on TRUE (the `\|\|` lowering); `Mixed` = both patterns; `Unknown` = couldn't classify. The runner uses this to derive per-row outcomes from condition values. | A four-condition `&&` chain → `chain_kind: And`. | v0.8.0 |
@@ -81,10 +87,9 @@ pub extern "C" fn is_leap(year: i32) -> i32 {
 ```
 
 Source has three conditions: `year % 4 == 0`, `year % 100 != 0`,
-and `year % 400 == 0`. Rustc fuses the third into the same `br_if`
-chain as the first two during optimisation, so the compiled module
-has two surviving conditions. Witness reports two — that's expected
-and called out at the top of `lib.rs`.
+and `year % 400 == 0`. The third gets no branch of its own in the
+compiled module, so witness reports two conditions and does not
+measure the third.
 
 The scaffolded `run.sh` invokes five years:
 
@@ -96,7 +101,10 @@ The scaffolded `run.sh` invokes five years:
 | 2000 | T, F, T → outcome T | same chain, fused `% 400` carries the row to T |
 | 1900 | T, F, F → outcome F | confirms the c1=F path with the same outcome as 2100 but distinct row id |
 
-Runtime output (text-format `report --format mcdc`):
+Runtime output (text-format `report --format mcdc`) of an older version.
+v0.46.4 reports this decision as `Partial`, 0/1 full MC/DC (#358), and
+shows `c0` with the opposite value (section 4); the
+[quickstart](quickstart.md) has its output:
 
 ```
 module: instrumented.wasm
@@ -249,22 +257,22 @@ reasons. First, witness measures what runs — and what runs is the
 `br_if`. Second, MC/DC's independent-effect criterion cares about
 *changes* in condition values, not absolute polarity: if you flip
 every column in every row, the proving pairs are still proving
-pairs. The math is invariant under inversion. So the verdict
-("c0 proved via rows 0+1 masking") is correct regardless of
-polarity.
+pairs. The math is invariant under inversion. So polarity alone does
+not change the verdict ("c0 proved via rows 0+1 masking"). The verdict
+can still be wrong for other reasons (#358).
 
-**Why a reviewer should still read this section.** The verdict
-doesn't lie, but the truth table cells do — to anyone assuming
-source polarity. v0.10.0 ships the explainer (this page) plus a
-new report-header field, `interpretation_polarity:
+**Why a reviewer should still read this section.** The truth
+table cells mislead anyone assuming source polarity. v0.10.0 ships the
+explainer (this page) plus a new report-header field, `interpretation_polarity:
 "wasm-early-exit"`, so a downstream consumer can detect the
 inversion and either show source-equivalent values or present the
 table with a polarity note. (v0.10.0 proposal item 4. Behind a
 `--wasm-polarity` flag for backward compat.)
 
 Until that field lands, treat the truth-table column header as
-"the br_if fired" rather than "the source condition was true," and
-the proofs in the conditions block as the load-bearing artefact.
+"the br_if fired" rather than "the source condition was true". Don't
+use a `proved` result as evidence without checking it another way
+(#358).
 
 ## 5. The MC/DC criterion, in plain language
 
@@ -415,10 +423,8 @@ source is a fiction. This is the same argument DO-178B accepted
 for post-preprocessor C, transposed to a different toolchain.
 
 The leap-year fixture's "source has 3 conditions; report has 2"
-divergence is the DO-178C precedent in miniature: the third
-condition got fused, and the reportable artefact is the fused
-chain, not the source spelling. A reviewer trained on DO-178C C
-analysis recognises the shape.
+is not an example of this: the third condition still runs, but witness
+does not measure it (#358).
 
 That's the whole positioning argument. Witness is not "MC/DC for
 Rust"; it's "MC/DC at the Wasm level, qualified the way
