@@ -1,5 +1,11 @@
 # witness — 10-minute quickstart
 
+> witness can report a decision as fully covered ("full MC/DC") or a condition
+> as "proved" when it isn't. Don't use either result as evidence without
+> checking it another way. See the known fault at the top of the
+> [README](../README.md) and
+> [#358](https://github.com/pulseengine/witness/issues/358).
+
 This is what I wish I had on hand when I tried `witness` for the
 first time. It assumes macOS arm64 and a working Rust toolchain
 with `wasm32-unknown-unknown` installed.
@@ -74,6 +80,10 @@ For your own crates either:
 - Set `[profile.release] opt-level = 1` in your `Cargo.toml`
   before building with `--release`.
 
+At `opt-level=0`, witness can report `full_mcdc` for a returned `a && b && c`
+without having measured the last operand (#358). `opt-level = 1` makes this
+rarer but does not prevent it.
+
 If `witness instrument` reports zero branches on a non-trivial
 program, **the profile stripped them.** It's not witness's fault;
 it's the optimiser doing what you asked.
@@ -98,12 +108,12 @@ https://github.com/pulseengine/witness/releases.
 
 ```bash
 mkdir -p /tmp/witness-eval && cd /tmp/witness-eval
-gh release download v0.9.11 --repo pulseengine/witness \
+gh release download v0.46.4 --repo pulseengine/witness \
   --pattern '*aarch64-apple-darwin.tar.gz'
-tar -xzf witness-v0.9.11-aarch64-apple-darwin.tar.gz
+tar -xzf witness-v0.46.4-aarch64-apple-darwin.tar.gz
 export PATH="$PWD:$PATH"
-witness --version       # witness 0.9.11
-witness-viz --version   # witness-viz 0.9.11
+witness --version       # witness 0.46.4
+witness-viz --version   # witness-viz 0.46.4
 ```
 
 Both binaries ship in the same tarball. `witness viz` spawns
@@ -158,34 +168,39 @@ function and drives it from `run.sh` via `--invoke-with-args`
 parameter rather than `core::hint::black_box`, so DWARF line
 attribution lands on the predicate's source line.
 
-You should see:
+With v0.46.4 you should see:
 
 ```
-decisions: 1/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead
+decisions: 0/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead
 
-decision #0 lib.rs:30: FullMcdc
+decision #0 src/lib.rs:33: Partial
+  NOTE: 1 trailing operand(s) of this decision produce its value and have no branch, so witness never observes them; status is capped at Partial (reason: unobserved_tail_conditions). Row outcomes come from the real return value, never inferred from conditions.
   truth table:
-    row 0: {c0=F}        -> F     (year=2001)
-    row 1: {c0=T, c1=T}  -> T     (year=2004)
-    row 2: {c0=T, c1=F}  -> F     (year=2100)
-    row 3: {c0=T, c1=F}  -> T     (year=2000, % 400 fused with c0&&c1)
-    row 4: {c0=T, c1=F}  -> F     (year=1900)
+    row 0: {c0=T} -> F
+    row 1: {c0=F, c1=T} -> T
+    row 2: {c0=F, c1=F} -> F
+    row 3: {c0=F, c1=F} -> T
+    row 4: {c0=F, c1=F} -> F
   conditions:
     c0 (branch 0): proved via rows 0+1 (masking)
     c1 (branch 1): proved via rows 1+2 (unique-cause)
 
-wrote run.json (...)
+
 Bundle written under verdict-evidence/. Browse with:
   witness viz --reports-dir verdict-evidence
 ```
 
-One note on the output:
+Two notes on the output:
 
 - The leap-year decision has **three** boolean conditions in the
-  source, but witness reports **two**. `witness new --help` warns
-  about this: rustc fuses the third (`% 400 == 0`) into the same
-  `br_if` chain as the first two. That's expected — the truth table
-  is still complete.
+  source, but witness reports **two**. The third (`% 400 == 0`) has no
+  branch of its own, so witness does not measure it, and the decision
+  is `Partial`. The text that `witness new` prints in v0.46.4 still
+  promises full MC/DC; that is wrong. The comments in the project say
+  that rustc "fuses" the third condition, but not that it goes
+  unmeasured (#358).
+- `c0=T` means that the branch was taken, not that `year % 4 == 0` was
+  true. See [concepts](concepts.md), section 4.
 
 ## 3. Modify the code, re-run
 
@@ -201,8 +216,8 @@ is needed for new test years — just add another
 
 If you DO add a new export (e.g. a different predicate), remember
 to invoke it explicitly. `witness run` only calls exports you list
-on the command line; new exports are silently ignored. There is no
-auto-discovery flag yet (planned for v0.10.x).
+on the command line; new exports are silently ignored. `--invoke-all`
+calls every export that takes no arguments.
 
 The typed-args form (v0.9.6+, default in v0.9.11+ scaffolds)
 eliminates the `core::hint::black_box` workaround older fixtures
@@ -216,8 +231,9 @@ right).
 ```bash
 witness instrument verdict_my_fixture.wasm -o inst.wasm
 witness run inst.wasm \
-    --invoke run_row_0 --invoke run_row_1 --invoke run_row_2 \
-    --invoke run_row_3 --invoke run_row_4 -o run.json
+    --invoke-with-args 'is_leap:2001' --invoke-with-args 'is_leap:2004' \
+    --invoke-with-args 'is_leap:2100' --invoke-with-args 'is_leap:2000' \
+    --invoke-with-args 'is_leap:1900' -o run.json
 
 witness predicate --run run.json --module inst.wasm -o predicate.json
 witness keygen    --secret sk --public pk
@@ -225,7 +241,8 @@ witness attest    --predicate predicate.json --secret-key sk -o envelope.json
 witness verify    --envelope envelope.json --public-key pk
 # OK — DSSE envelope envelope.json verifies against pk
 #   predicate type: https://pulseengine.eu/witness-coverage/v1
-#   subjects: 1
+#   subject: inst.wasm sha256:...
+#   subject: verdict_my_fixture.wasm sha256:...
 ```
 
 `instrument`, `run`, `predicate`, and `attest` print nothing on
