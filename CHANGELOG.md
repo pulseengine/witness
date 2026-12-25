@@ -170,8 +170,9 @@ Scripts that read the text formats: with nothing to measure, the lines
   incomplete. Read the output of `witness report` for that.
 - `lcov` and `rivet-evidence` still write a file, without results, for a module
   that has no branch.
-- The v3 JSON schema doesn't list the field `inline_chain`, which some reports
-  contain, so a strict validator rejects them. v0.46.4 has the same gap.
+- Reports in the older formats v1 and v2, which only the library can write, can
+  contain the field `inline_chain`. Their schemas don't list it, so a strict
+  validator rejects them. v0.46.4 has the same gap. In v3 the schema lists it now.
 - With rustc 1.100, two more of our example programs (`state_guard` and
   `triangle`) have no decision left to measure, because the compiler turns it
   into arithmetic.
