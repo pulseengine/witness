@@ -72,6 +72,8 @@ pub struct ExportSummary {
     pub decisions_full_mcdc: usize,
     pub conditions_proved: usize,
     pub conditions_gap: usize,
+    /// Part of `conditions_gap`.
+    pub conditions_not_verified: usize,
     pub conditions_dead: usize,
 }
 
@@ -98,6 +100,7 @@ pub fn run_export(opts: &ExportOpts) -> io::Result<ExportSummary> {
         summary.decisions_full_mcdc += o.decisions_full_mcdc as usize;
         summary.conditions_proved += o.conditions_proved as usize;
         summary.conditions_gap += o.conditions_gap as usize;
+        summary.conditions_not_verified += v.report.conditions_not_verified() as usize;
         summary.conditions_dead += o.conditions_dead as usize;
     }
 
@@ -136,19 +139,6 @@ pub fn run_export(opts: &ExportOpts) -> io::Result<ExportSummary> {
 
             for c in &d.conditions {
                 summary.conditions += 1;
-                // v0.24 — skip gap pages for `proved` conditions.
-                // Their drill-down would render "already proved, no
-                // action needed" — accurate, but not actionable, and
-                // they dominate the bundle (~80% of conditions
-                // typically). Dead conditions KEEP their drill-down
-                // because it explains the "compiler folded the
-                // branch / harness can't reach it" investigation
-                // that the reviewer still has to do. The link in
-                // `render_conditions` is gated identically — see
-                // render.rs.
-                if c.status == "proved" {
-                    continue;
-                }
                 // depth 3 — gap/<verdict>/<id>/<cond>.html
                 let gap_dir = opts
                     .out_dir
@@ -245,7 +235,9 @@ pub fn run_export(opts: &ExportOpts) -> io::Result<ExportSummary> {
   "conditions": {c},
   "conditions_proved": {cp},
   "conditions_gap": {cg},
+  "conditions_not_verified": {nv},
   "conditions_dead": {cd},
+  "not_readable": {nr},
   "source_files": {sf}
 }}
 "#,
@@ -258,7 +250,9 @@ pub fn run_export(opts: &ExportOpts) -> io::Result<ExportSummary> {
         c = summary.conditions,
         cp = summary.conditions_proved,
         cg = summary.conditions_gap,
+        nv = summary.conditions_not_verified,
         cd = summary.conditions_dead,
+        nr = serde_json::json!(data::not_readable(&opts.reports_dir)),
         sf = summary.source_files,
     );
     fs::write(opts.out_dir.join("summary.json"), manifest)?;

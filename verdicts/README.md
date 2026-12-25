@@ -1,14 +1,16 @@
 # Witness Verdict Suite
 
-The verdict suite is witness's canonical MC/DC evidence. Each verdict is a
+The verdict suite checks witness against truth tables worked out by hand. The
+`TRUTH-TABLE.md` files show MC/DC of the source, derived by a person. witness
+doesn't report that: since v0.46.5 every condition is a gap or dead. Each verdict is a
 small, self-contained Rust crate that compiles to `wasm32-wasip2`, exposes
-a single decision under MC/DC, and ships:
+a single decision, and ships:
 
 | File | Purpose |
 |---|---|
 | `Cargo.toml` | Standalone crate (opts out of the witness workspace). |
 | `src/lib.rs` | The predicate plus `run_row_<n>` exports — one no-arg function per test row. |
-| `TRUTH-TABLE.md` | The **expected** MC/DC analysis, hand-derived. Acts as the verification oracle for the reporter. |
+| `TRUTH-TABLE.md` | The MC/DC analysis of the source, derived by hand. `tools/check_truth_tables.py` compares witness's rows with it. |
 | `V-MODEL.md` | One-page traceability: requirement → design decision → conditions → rows → signed evidence. |
 | `build.sh` | Builds the standalone crate to `wasm32-wasip2` (debug symbols on, no LTO, panic=abort). |
 
@@ -56,16 +58,16 @@ outcomes) rather than per-row condition vectors:
 4. (At release time) open the verdict's signed `predicate.dsse.json` —
    verify the on-disk evidence matches the hand-derived truth table.
 
-When witness's MC/DC reporter agrees with the hand-derived
-`TRUTH-TABLE.md` for every verdict, the report is *correct by
-construction* with respect to the suite. Disagreements between the
-reporter output and `TRUTH-TABLE.md` are bugs.
+`tools/check_truth_tables.py` compares the rows witness reports with the
+hand-derived tables. Known differences are in `TRUTH-TABLE-DIVERGENCES.json`; a
+new one turns the check red. Agreement on these small examples doesn't show that
+witness is right for other code.
 
 ## How a verdict folder is read by an AI agent
 
 The same files. The agent reads `TRUTH-TABLE.md`'s machine-readable
 section (a structured JSON block), compares to the reporter output, and
-flags discrepancies. Agents authoring tests to close MC/DC gaps consume
+flags discrepancies. Agents authoring tests to add missing rows consume
 the gap-closure recommendation directly from the report and emit new
 `run_row_<n>` exports that achieve the missing pair. (v0.9 closes this
 loop autonomously.)

@@ -651,6 +651,9 @@ mod tests {
 
     fn fake_report() -> Report {
         Report {
+            incomplete: None,
+            not_measured: None,
+            nothing_measured: None,
             schema_version: "2".to_string(),
             witness_version: "test".to_string(),
             module: "app.wasm".to_string(),
@@ -932,32 +935,24 @@ mod tests {
 
         // Overall counts survive the trip.
         assert_eq!(predicate.report.overall.decisions_total, 2);
-        assert_eq!(predicate.report.overall.decisions_full_mcdc, 1);
-        assert_eq!(predicate.report.overall.conditions_proved, 5);
-        assert_eq!(predicate.report.overall.conditions_gap, 1);
+        assert_eq!(predicate.report.overall.decisions_full_mcdc, 0);
+        assert_eq!(predicate.report.overall.conditions_proved, 0);
+        assert_eq!(predicate.report.overall.conditions_gap, 6);
 
-        // Decision 0 — full MC/DC: every condition has a proving pair.
+        // Decision 0 — every branch has its pair of rows.
         let d0 = predicate
             .report
             .decisions
             .iter()
             .find(|d| d.id == 0)
             .unwrap();
-        assert!(matches!(
-            d0.status,
-            crate::mcdc_report::DecisionStatus::FullMcdc
-        ));
+        assert!(d0.all_branches_seen());
         assert_eq!(d0.truth_table.len(), 4);
         for c in &d0.conditions {
-            assert!(matches!(
-                c.status,
-                crate::mcdc_report::ConditionStatus::Proved
-            ));
-            assert!(c.pair.is_some());
-            assert!(c.interpretation.is_some());
+            assert!(c.branch_seen());
         }
 
-        // Decision 1 — partial: c2 is the gap, with a closure
+        // Decision 1 — c2 has no pair, with a closure
         // recommendation pointing at row 2.
         let d1 = predicate
             .report
@@ -965,10 +960,7 @@ mod tests {
             .iter()
             .find(|d| d.id == 1)
             .unwrap();
-        assert!(matches!(
-            d1.status,
-            crate::mcdc_report::DecisionStatus::Partial
-        ));
+        assert!(!d1.all_branches_seen());
         let c2 = d1.conditions.iter().find(|c| c.index == 2).unwrap();
         assert!(matches!(
             c2.status,

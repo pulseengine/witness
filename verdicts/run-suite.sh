@@ -17,11 +17,10 @@
 #   predicate.json         — unwrapped in-toto Statement
 #   lcov.info / overview.txt — LCOV (when DWARF present)
 #
-# Two failure modes are tolerated and reported as zero-decision results:
-#   - rustc optimised the predicate to bitwise/inline arithmetic
-#     (range_overlap, mixed_or_and).
-#   - DWARF reconstruction declined to group br_ifs (very rare with
-#     v0.6.2's adjacent-line clustering).
+# `witness report` exits non-zero when it finds no decisions (REQ-079). The
+# suite accepts that only for verdicts whose decision rustc is known to turn
+# into arithmetic (NO_DECISIONS below), and the summary says "not-measured".
+# For every other verdict it is a failure.
 #
 # A genuine pipeline failure (build, instrument, or run errors) exits
 # non-zero so CI catches regressions.
@@ -68,6 +67,15 @@ VERDICTS=(
     base64_decode:24
     multi_context:8
 )
+
+# Verdicts without a branch to measure. multi_context calls its predicate with
+# constants only, and rustc computes the results at build time.
+NO_DECISIONS=" range_overlap mixed_or_and multi_context "
+# rustc 1.99 and later: two more become arithmetic (#268).
+RUSTC_MINOR="$(rustc --version | sed -E 's/^rustc 1\.([0-9]+).*/\1/')"
+if [ "$RUSTC_MINOR" -ge 99 ]; then
+    NO_DECISIONS="$NO_DECISIONS""triangle state_guard "
+fi
 
 mkdir -p "$OUT_DIR"
 
@@ -117,18 +125,21 @@ fi
 SUMMARY="$OUT_DIR/SUMMARY.txt"
 echo "witness verdict suite — $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SUMMARY"
 echo "" >> "$SUMMARY"
-printf "%-20s %-9s %-9s %-9s %-7s %-7s %-7s %-7s\n" \
-    "verdict" "branches" "decisions" "full" "proved" "gap" "dead" "rows" >> "$SUMMARY"
-printf "%-20s %-9s %-9s %-9s %-7s %-7s %-7s %-7s\n" \
-    "-------" "--------" "---------" "----" "------" "---" "----" "----" >> "$SUMMARY"
+echo "gap includes not-verified: the branch has its rows, but witness can't tell whether every" >> "$SUMMARY"
+echo "condition in the source was shown." >> "$SUMMARY"
+printf "%-20s %-9s %-13s %-7s %-13s %-7s %-7s\n" \
+    "verdict" "branches" "decisions" "gap" "not-verified" "dead" "rows" >> "$SUMMARY"
+printf "%-20s %-9s %-13s %-7s %-13s %-7s %-7s\n" \
+    "-------" "--------" "---------" "---" "------------" "----" "----" >> "$SUMMARY"
 TOTAL_BRANCHES=0
 TOTAL_DECISIONS=0
-TOTAL_FULL=0
-TOTAL_PROVED=0
+TOTAL_NOT_VERIFIED=0
 TOTAL_GAP=0
 TOTAL_DEAD=0
 
 OVERALL_FAIL=0
+PROGRAMS=0
+EMPTY_NAMES=""
 for v in "${VERDICTS[@]}"; do
     name="${v%:*}"
     rows="${v#*:}"
@@ -170,11 +181,19 @@ for v in "${VERDICTS[@]}"; do
     }
 
     # Reports (text + JSON)
-    "$WITNESS" report --input "$out/run.json" --format mcdc > "$out/report.txt" 2>&1 || true
-    "$WITNESS" report --input "$out/run.json" --format mcdc-json > "$out/report.json" 2>&1 || true
+    empty_args=()
+    case "$NO_DECISIONS" in *" $name "*) empty_args=(--allow-empty) ;; esac
+    if ! "$WITNESS" report --input "$out/run.json" --format mcdc ${empty_args[@]+"${empty_args[@]}"} > "$out/report.txt" 2> "$out/report.log" ||
+        ! "$WITNESS" report --input "$out/run.json" --format mcdc-json ${empty_args[@]+"${empty_args[@]}"} > "$out/report.json" 2>> "$out/report.log"; then
+        echo "FAIL report $name: $(tail -1 "$out/report.log")" | tee -a "$SUMMARY"
+        OVERALL_FAIL=1
+    fi
 
     # Predicate (unwrapped in-toto Statement).
-    "$WITNESS" predicate --run "$out/run.json" --module "$out/instrumented.wasm" -o "$out/predicate.json" 2> "$out/predicate.log" || true
+    "$WITNESS" predicate --run "$out/run.json" --module "$out/instrumented.wasm" -o "$out/predicate.json" ${empty_args[@]+"${empty_args[@]}"} 2> "$out/predicate.log" || {
+        echo "FAIL predicate $name: $(tail -1 "$out/predicate.log")" | tee -a "$SUMMARY"
+        OVERALL_FAIL=1
+    }
 
     # v0.6.4: DSSE-sign the predicate with the ephemeral release key.
     if [ "$SIGN" = "1" ] && [ -f "$out/predicate.json" ] && [ -f "$SIGN_SECRET_KEY" ]; then
@@ -183,7 +202,11 @@ for v in "${VERDICTS[@]}"; do
             --secret-key "$SIGN_SECRET_KEY" \
             --key-id "witness-suite/$name" \
             -o "$out/signed.dsse.json" \
-            > "$out/attest.log" 2>&1 || true
+            ${empty_args[@]+"${empty_args[@]}"} \
+            > "$out/attest.log" 2>&1 || {
+            echo "FAIL attest $name: $(tail -1 "$out/attest.log")" | tee -a "$SUMMARY"
+            OVERALL_FAIL=1
+        }
     fi
 
     # LCOV (best-effort — fails harmlessly on zero-branch verdicts).
@@ -197,28 +220,31 @@ for v in "${VERDICTS[@]}"; do
     # Suite summary stats from the JSON report.
     branches=$(python3 -c "import json; d=json.load(open('$out/run.json')); print(len(d.get('branches', [])))" 2>/dev/null || echo 0)
     decisions=$(python3 -c "import json; d=json.load(open('$out/run.json')); print(len(d.get('decisions', [])))" 2>/dev/null || echo 0)
-    full=$(python3 -c "import json; d=json.load(open('$out/report.json', 'r')); print(d['overall']['decisions_full_mcdc'])" 2>/dev/null || echo 0)
-    proved=$(python3 -c "import json; d=json.load(open('$out/report.json', 'r')); print(d['overall']['conditions_proved'])" 2>/dev/null || echo 0)
+    not_verified=$(python3 -c "import json; d=json.load(open('$out/report.json', 'r')); print(sum(c.get('reason') == 'not_verified' for x in d['decisions'] for c in x['conditions']))" 2>/dev/null || echo 0)
     gap=$(python3 -c "import json; d=json.load(open('$out/report.json', 'r')); print(d['overall']['conditions_gap'])" 2>/dev/null || echo 0)
     dead=$(python3 -c "import json; d=json.load(open('$out/report.json', 'r')); print(d['overall']['conditions_dead'])" 2>/dev/null || echo 0)
 
-    printf "%-20s %-9s %-9s %-9s %-7s %-7s %-7s %-7s\n" \
-        "$name" "$branches" "$decisions" "$full/$decisions" \
-        "$proved" "$gap" "$dead" "$rows" >> "$SUMMARY"
+    shown="$decisions"
+    PROGRAMS=$((PROGRAMS + 1))
+    [ "$decisions" = 0 ] && shown="not-measured" && EMPTY_NAMES="$EMPTY_NAMES $name"
+    printf "%-20s %-9s %-13s %-7s %-13s %-7s %-7s\n" \
+        "$name" "$branches" "$shown" "$gap" "$not_verified" "$dead" "$rows" >> "$SUMMARY"
 
     TOTAL_BRANCHES=$((TOTAL_BRANCHES + branches))
     TOTAL_DECISIONS=$((TOTAL_DECISIONS + decisions))
-    TOTAL_FULL=$((TOTAL_FULL + full))
-    TOTAL_PROVED=$((TOTAL_PROVED + proved))
+    TOTAL_NOT_VERIFIED=$((TOTAL_NOT_VERIFIED + not_verified))
     TOTAL_GAP=$((TOTAL_GAP + gap))
     TOTAL_DEAD=$((TOTAL_DEAD + dead))
 done
 
-printf "%-20s %-9s %-9s %-9s %-7s %-7s %-7s\n" \
-    "-------" "--------" "---------" "----" "------" "---" "----" >> "$SUMMARY"
-printf "%-20s %-9s %-9s %-9s %-7s %-7s %-7s\n" \
+printf "%-20s %-9s %-13s %-7s %-13s %-7s\n" \
+    "-------" "--------" "---------" "---" "------------" "----" >> "$SUMMARY"
+printf "%-20s %-9s %-13s %-7s %-13s %-7s\n" \
     "TOTAL" "$TOTAL_BRANCHES" "$TOTAL_DECISIONS" \
-    "$TOTAL_FULL/$TOTAL_DECISIONS" "$TOTAL_PROVED" "$TOTAL_GAP" "$TOTAL_DEAD" >> "$SUMMARY"
+    "$TOTAL_GAP" "$TOTAL_NOT_VERIFIED" "$TOTAL_DEAD" >> "$SUMMARY"
+# shellcheck disable=SC2086 # the names are split on purpose
+set -- $EMPTY_NAMES
+echo "TOTAL: nothing was measured for $# of $PROGRAMS programs${EMPTY_NAMES:+:$EMPTY_NAMES}" >> "$SUMMARY"
 
 echo "" >> "$SUMMARY"
 echo "Detail per verdict:" >> "$SUMMARY"

@@ -1,8 +1,34 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Shown wherever a condition isn't verified. The same text as in `witness report`.
+pub const NOT_VERIFIED: &str = "NOT VERIFIED: witness shows which branches of your module the \
+     tests took, measured on an instrumented copy. It can't tell whether every condition in the \
+     source was shown. That has to be measured in the compiler, before it merges conditions.";
+
+/// Label of every outcome that witness worked out from the branches (#358).
+pub const OUTCOME_DERIVED: &str = "result as witness derived it from the branches; it can be wrong";
+
+/// Label of the outcomes of a decision whose last operand has no branch.
+pub const OUTCOME_RETURNED: &str = "the last operand has no branch, so witness never sees it; a \
+     result shown here is the function's return value and can be wrong for a small array or struct";
+
+/// `reason` of a condition whose branch the tests took both ways.
+pub const NOT_VERIFIED_REASON: &str = "not_verified";
+
+/// Shown in place of a suggested row, see [`DecisionReport::no_result_for`].
+pub const NO_ADVICE: &str = "witness doesn't know the result of the decision in any row that has \
+     this branch. So it can't say which row is missing, and another test usually doesn't change \
+     that.";
+
+/// A report as it is shown. Reports up to v0.46.4 say "proved" and "full"; reading one turns
+/// that into a gap with a reason, so no page and no answer can repeat it.
 #[derive(Deserialize, Serialize, Clone)]
+#[serde(from = "FileReport")]
 pub struct McdcReport {
+    /// [`NOT_VERIFIED`], if a condition here has that reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_verified: Option<String>,
     pub schema: String,
     pub witness_version: String,
     pub module: String,
@@ -10,6 +36,86 @@ pub struct McdcReport {
     pub decisions: Vec<DecisionReport>,
     #[serde(default)]
     pub trace_health: Option<TraceHealth>,
+}
+
+/// The report as it is in the file.
+#[derive(Deserialize)]
+struct FileReport {
+    schema: String,
+    witness_version: String,
+    module: String,
+    overall: Overall,
+    decisions: Vec<DecisionReport>,
+    #[serde(default)]
+    trace_health: Option<TraceHealth>,
+}
+
+impl From<FileReport> for McdcReport {
+    fn from(file: FileReport) -> Self {
+        let mut overall = file.overall;
+        overall.conditions_gap = overall
+            .conditions_gap
+            .saturating_add(overall.conditions_proved);
+        overall.conditions_proved = 0;
+        overall.decisions_full_mcdc = 0;
+        let mut decisions = file.decisions;
+        let v3 = !(file.schema.ends_with("/v1") || file.schema.ends_with("/v2"));
+        for d in &mut decisions {
+            if d.status != "unreached" {
+                d.status = "no_witness".to_string();
+            }
+            // Without the field this can't be told, so then every outcome counts as derived.
+            let known = d.truth_table.iter().any(|r| r.outcome.is_some());
+            d.outcome_note = match (d.unobserved_tail_conditions, known) {
+                (0, false) => None,
+                (0, true) => Some(OUTCOME_DERIVED.to_string()),
+                _ => Some(OUTCOME_RETURNED.to_string()),
+            };
+            for c in &mut d.conditions {
+                // v1 and v2 have no field for the reason. There a gap without a suggested row
+                // is not verified, if witness knows a result for its branch or if the decision
+                // is a jump table, whose rows never have a result.
+                if c.status == "gap" && !v3 && c.gap_closure.is_none() {
+                    let key = c.index.to_string();
+                    let mut rows = d.truth_table.iter();
+                    if d.br_table_audit.is_some()
+                        || rows.any(|r| r.outcome.is_some() && r.evaluated.contains_key(&key))
+                    {
+                        c.reason = Some(NOT_VERIFIED_REASON.to_string());
+                    }
+                }
+                // A word nobody knows is a gap as well.
+                if c.status == "gap" || c.status == "dead" {
+                    continue;
+                }
+                if c.status == "proved" {
+                    c.reason = Some(NOT_VERIFIED_REASON.to_string());
+                }
+                c.status = "gap".to_string();
+            }
+        }
+        let mut report = Self {
+            not_verified: None,
+            schema: file.schema,
+            witness_version: file.witness_version,
+            module: file.module,
+            overall,
+            decisions,
+            trace_health: file.trace_health,
+        };
+        report.not_verified =
+            (report.conditions_not_verified() > 0).then(|| NOT_VERIFIED.to_string());
+        report
+    }
+}
+
+impl McdcReport {
+    /// How many of the gaps have the reason `not_verified`.
+    #[must_use]
+    pub fn conditions_not_verified(&self) -> u32 {
+        let conditions = self.decisions.iter().flat_map(|d| &d.conditions);
+        u32::try_from(conditions.filter(|c| c.not_verified()).count()).unwrap_or(u32::MAX)
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -25,29 +131,82 @@ pub struct Overall {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct DecisionReport {
     pub id: u32,
+    /// Absent in the file for a decision without debug information.
+    #[serde(default = "no_source_file")]
     pub source_file: String,
+    #[serde(default)]
     pub source_line: u32,
     pub conditions: Vec<ConditionReport>,
     pub truth_table: Vec<TruthRow>,
     pub status: String,
+    /// Conditions without a branch. Then the outcomes are the function's return value.
+    #[serde(default)]
+    pub unobserved_tail_conditions: u32,
+    /// [`OUTCOME_DERIVED`] or [`OUTCOME_RETURNED`]: where the outcomes in `truth_table` come from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_note: Option<String>,
+    /// Only a jump table has it. Only read, to tell the gaps of v1 and v2 apart.
+    #[serde(default, skip_serializing)]
+    br_table_audit: Option<serde::de::IgnoredAny>,
+}
+
+impl DecisionReport {
+    /// There are rows with this branch, and witness knows the result of none of them. Then no
+    /// row can be suggested; `witness report` suggests none either.
+    #[must_use]
+    pub fn no_result_for(&self, condition: &ConditionReport) -> bool {
+        let key = condition.index.to_string();
+        let mut rows = self
+            .truth_table
+            .iter()
+            .filter(|r| r.evaluated.contains_key(&key));
+        let mut known = rows.clone();
+        rows.next().is_some() && known.all(|r| r.outcome.is_none())
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ConditionReport {
     pub index: u32,
     pub branch_id: u32,
+    /// `gap` or `dead`.
     pub status: String,
-    #[serde(default)]
-    pub interpretation: Option<String>,
-    #[serde(default)]
-    pub pair: Option<[u32; 2]>,
+    /// Why it is a gap, if the report says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A row the report suggests. Only read, to tell the gaps of v1 and v2 apart.
+    #[serde(default, skip_serializing)]
+    gap_closure: Option<serde::de::IgnoredAny>,
+}
+
+fn no_source_file() -> String {
+    "(no source-file)".to_string()
+}
+
+impl ConditionReport {
+    #[must_use]
+    pub fn not_verified(&self) -> bool {
+        self.reason.as_deref() == Some(NOT_VERIFIED_REASON)
+    }
+
+    /// The word a person reads.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        if self.not_verified() {
+            "not verified"
+        } else {
+            &self.status
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct TruthRow {
     pub row_id: u32,
     pub evaluated: BTreeMap<String, bool>,
-    pub outcome: bool,
+    /// `None`: the decision ran, but its result was not observed.
+    #[serde(default)]
+    pub outcome: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -67,9 +226,19 @@ pub struct VerdictBundle {
 }
 
 pub fn load_verdicts(reports_dir: &std::path::Path) -> anyhow::Result<Vec<VerdictBundle>> {
+    Ok(load_all(reports_dir)?.0)
+}
+
+/// The names of the reports that are there and can't be read. Every overview has to say so.
+pub fn not_readable(reports_dir: &std::path::Path) -> Vec<String> {
+    load_all(reports_dir).map_or_else(|_| Vec::new(), |(_, names)| names)
+}
+
+fn load_all(reports_dir: &std::path::Path) -> anyhow::Result<(Vec<VerdictBundle>, Vec<String>)> {
     let mut out = Vec::new();
+    let mut not_readable = Vec::new();
     if !reports_dir.is_dir() {
-        return Ok(out);
+        return Ok((out, not_readable));
     }
     let mut entries: Vec<_> = std::fs::read_dir(reports_dir)?
         .filter_map(Result::ok)
@@ -84,14 +253,18 @@ pub fn load_verdicts(reports_dir: &std::path::Path) -> anyhow::Result<Vec<Verdic
         let bytes = std::fs::read(&report_path)?;
         let report: McdcReport = match serde_json::from_slice(&bytes) {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(e) => {
+                eprintln!("warning: {} is not shown: {e}", report_path.display());
+                not_readable.push(entry.file_name().to_string_lossy().into_owned());
+                continue;
+            }
         };
         out.push(VerdictBundle {
             name: entry.file_name().to_string_lossy().into_owned(),
             report,
         });
     }
-    Ok(out)
+    Ok((out, not_readable))
 }
 
 /// Load a report set from a path that is *either* a verdict-evidence
@@ -141,10 +314,8 @@ pub fn find_verdict(
         return Ok(None);
     }
     let bytes = std::fs::read(&report_path)?;
-    let report: McdcReport = match serde_json::from_slice(&bytes) {
-        Ok(r) => r,
-        Err(_) => return Ok(None),
-    };
+    let report: McdcReport = serde_json::from_slice(&bytes)
+        .map_err(|e| anyhow::anyhow!("the report of {name} can't be read: {e}"))?;
     Ok(Some(VerdictBundle {
         name: name.to_string(),
         report,
@@ -261,10 +432,8 @@ pub fn load_branch_provenance(
                         .filter_map(|f| {
                             Some(InlineFrame {
                                 call_file: f.get("call_file")?.as_str()?.to_string(),
-                                call_line: u32::try_from(
-                                    f.get("call_line")?.as_u64().unwrap_or(0),
-                                )
-                                .unwrap_or(0),
+                                call_line: u32::try_from(f.get("call_line")?.as_u64().unwrap_or(0))
+                                    .unwrap_or(0),
                             })
                         })
                         .collect()

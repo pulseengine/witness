@@ -1,0 +1,272 @@
+{
+  "decisions": [
+    {
+      "conditions": [
+        {
+          "branch_id": 0,
+          "index": 0,
+          "status": "gap"
+        },
+        {
+          "branch_id": 1,
+          "index": 1,
+          "status": "gap"
+        },
+        {
+          "branch_id": 2,
+          "index": 2,
+          "status": "gap"
+        }
+      ],
+      "id": 0,
+      "per_context": [
+        {
+          "conditions": [
+            {
+              "branch_id": 0,
+              "index": 0,
+              "status": "gap"
+            },
+            {
+              "branch_id": 1,
+              "index": 1,
+              "status": "gap"
+            },
+            {
+              "branch_id": 2,
+              "index": 2,
+              "status": "gap"
+            }
+          ],
+          "dead_conditions": 0,
+          "gap_conditions": 3,
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "proved_conditions": 0,
+          "row_ids": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "status": "no_witness"
+        },
+        {
+          "conditions": [
+            {
+              "branch_id": 0,
+              "index": 0,
+              "status": "gap"
+            },
+            {
+              "branch_id": 1,
+              "index": 1,
+              "status": "gap"
+            },
+            {
+              "branch_id": 2,
+              "index": 2,
+              "status": "gap"
+            }
+          ],
+          "dead_conditions": 0,
+          "gap_conditions": 3,
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "proved_conditions": 0,
+          "row_ids": [
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "status": "no_witness"
+        }
+      ],
+      "source_file": "./three.rs",
+      "source_line": 27,
+      "status": "no_witness",
+      "truth_table": [
+        {
+          "evaluated": {
+            "0": false,
+            "1": true
+          },
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "outcome": true,
+          "row_id": 0
+        },
+        {
+          "evaluated": {
+            "0": true,
+            "2": true
+          },
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "outcome": true,
+          "row_id": 1
+        },
+        {
+          "evaluated": {
+            "0": true,
+            "2": false
+          },
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "outcome": false,
+          "row_id": 2
+        },
+        {
+          "evaluated": {
+            "0": false,
+            "1": false,
+            "2": true
+          },
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "outcome": true,
+          "row_id": 3
+        },
+        {
+          "evaluated": {
+            "0": false,
+            "1": false,
+            "2": false
+          },
+          "inline_context": {
+            "call_file": "a.rs",
+            "call_line": 1
+          },
+          "outcome": false,
+          "row_id": 4
+        },
+        {
+          "evaluated": {
+            "0": false,
+            "1": true
+          },
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "outcome": true,
+          "row_id": 5
+        },
+        {
+          "evaluated": {
+            "0": true,
+            "2": true
+          },
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "outcome": true,
+          "row_id": 6
+        },
+        {
+          "evaluated": {
+            "0": true,
+            "2": false
+          },
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "outcome": false,
+          "row_id": 7
+        },
+        {
+          "evaluated": {
+            "0": false,
+            "1": false,
+            "2": true
+          },
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "outcome": true,
+          "row_id": 8
+        },
+        {
+          "evaluated": {
+            "0": false,
+            "1": false,
+            "2": false
+          },
+          "inline_context": {
+            "call_file": "b.rs",
+            "call_line": 2
+          },
+          "outcome": false,
+          "row_id": 9
+        }
+      ]
+    },
+    {
+      "conditions": [
+        {
+          "branch_id": 3,
+          "index": 0,
+          "status": "dead"
+        },
+        {
+          "branch_id": 4,
+          "index": 1,
+          "status": "dead"
+        },
+        {
+          "branch_id": 5,
+          "index": 2,
+          "status": "dead"
+        },
+        {
+          "branch_id": 6,
+          "index": 3,
+          "status": "dead"
+        }
+      ],
+      "id": 1,
+      "source_file": "./three.rs",
+      "source_line": 39,
+      "status": "unreached",
+      "truth_table": []
+    }
+  ],
+  "interpretation_polarity": "wasm-early-exit",
+  "module": "i.wasm",
+  "overall": {
+    "conditions_dead": 4,
+    "conditions_gap": 3,
+    "conditions_proved": 0,
+    "conditions_total": 7,
+    "decisions_full_mcdc": 0,
+    "decisions_total": 2
+  },
+  "schema": "https://pulseengine.eu/witness-mcdc/v2",
+  "trace_health": {
+    "bytes_used": 68,
+    "overflow": false,
+    "pages_allocated": 16,
+    "rows": 0,
+    "trace_format": 1,
+    "trace_parser_active": true
+  },
+  "witness_version": "0.46.5"
+}

@@ -61,7 +61,7 @@ Note that source maps are structurally weaker than DWARF:
 - No address-range info → no per-range coverage
 - Only `(file, line, column, name)` tuples
 
-So Kotlin's MC/DC report will be flatter than (e.g.) the Rust
+So Kotlin's report will be flatter than (e.g.) the Rust
 verdicts — but it'll be real coverage data, not zero.
 
 ## Cross-language placement

@@ -7,7 +7,10 @@ It is intended to be read alongside `README.md` (user-facing) and
 
 ## Goal
 
-Produce MC/DC-quality coverage evidence for WebAssembly components, with
+> **Since v0.46.5:** witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions. The MC/DC goals and the lifting argument
+> below are the original design, not what witness reports today (#358).
+
+Produce branch coverage evidence for WebAssembly components, with
 source mapping back to rivet requirements, composable with sigil attestation
 bundles, and tractable at AI-velocity authorship scale.
 

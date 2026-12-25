@@ -1,7 +1,8 @@
-name: Witness MC/DC Coverage
+name: Witness Branch Coverage
 description: |
   Instrument a Wasm module, run it, emit a signed in-toto coverage
   predicate, and (optionally) upload the evidence as release assets.
+  witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions.
   Composable in 8 lines of YAML.
 author: pulseengine
 

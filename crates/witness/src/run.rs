@@ -25,8 +25,8 @@ use witness_core::Result;
 use witness_core::error::Error;
 use witness_core::instrument::{
     BRCNT_EXPORT_PREFIX, BRVAL_EXPORT_PREFIX, COUNTER_EXPORT_PREFIX, ChainKind, Decision,
-    InlineContext, Manifest, ROW_RESET_EXPORT, TRACE_HEADER_BYTES, TRACE_MEMORY_EXPORT,
-    TRACE_RESET_EXPORT,
+    InlineContext, Manifest, RETURNED_EXPORT, ROW_RESET_EXPORT, TRACE_FORMAT, TRACE_HEADER_BYTES,
+    TRACE_LOST_MASK, TRACE_MEMORY_EXPORT, TRACE_RECORD_BYTES, TRACE_RESET_EXPORT,
 };
 use witness_core::run_record::{
     BranchHit, DecisionRecord, DecisionRow, HarnessSnapshot, RunRecord, TraceHealth,
@@ -88,12 +88,13 @@ pub enum StubImports {
 /// Run the instrumented `module`, writing a `RunRecord` to `options.output`.
 pub fn run_module(options: &RunOptions<'_>) -> Result<()> {
     if let Some(cmd) = options.harness.as_deref() {
-        return run_via_harness(options, cmd);
+        run_via_harness(options, cmd)?;
+    } else if options.component_backend {
+        run_via_wasmtime_component(options)?;
+    } else {
+        run_via_embedded(options)?;
     }
-    if options.component_backend {
-        return run_via_wasmtime_component(options);
-    }
-    run_via_embedded(options)
+    save_and_check(&RunRecord::load(options.output)?, options.output)
 }
 
 /// v0.38 (#110, DEC-044) — run an instrumented **component** through
@@ -192,6 +193,13 @@ fn zero_val(ty: &wasmtime::component::types::Type) -> anyhow::Result<wasmtime::c
 
 fn run_via_wasmtime_component(options: &RunOptions<'_>) -> Result<()> {
     let manifest = Manifest::load(&options.manifest)?;
+    if manifest.trace_format == 0 {
+        // Without the end marker every call would look aborted.
+        return Err(Error::Runtime(anyhow::anyhow!(
+            "this component was instrumented by witness v0.46.4 or older, and then witness can't \
+             tell whether a call was aborted. Instrument it again with this version."
+        )));
+    }
     let comp_bytes = std::fs::read(options.module).map_err(Error::Io)?;
     let trapped = witness_core::instrument::inject_export_traps(&comp_bytes, options.module)
         .map_err(|e| Error::Runtime(anyhow::anyhow!("inject export traps: {e}")))?;
@@ -334,6 +342,8 @@ fn run_via_wasmtime_component(options: &RunOptions<'_>) -> Result<()> {
     }
 
     let mut invoked: Vec<String> = Vec::new();
+    let mut aborted_calls: Vec<String> = Vec::new();
+    let mut ends_before = 0;
     let mut counter_values: HashMap<u32, u64> = HashMap::new();
     for raw in &options.invoke {
         // The component backend is no-arg (v1); drop any `=args` suffix the core
@@ -385,9 +395,21 @@ fn run_via_wasmtime_component(options: &RunOptions<'_>) -> Result<()> {
             .ok_or_else(|| {
                 Error::Runtime(anyhow::anyhow!("trap from `{name}` carried no coredump"))
             })?;
+        // The end marker goes up by one before each injected trap. One frame: the trap is the
+        // invoked export's own, not that of an export it called.
+        let only_frame = dump.frames().len() == 1;
         // `Instance` is Copy; collect to release the borrow on `err`/`dump`.
         let insts: Vec<wasmtime::Instance> = dump.instances().to_vec();
         invoked.push(name.to_string());
+        let ends = insts
+            .iter()
+            .find_map(|i| i.get_global(&mut store, RETURNED_EXPORT))
+            .and_then(|g| g.get(&mut store).i32())
+            .unwrap_or(0);
+        if ends == ends_before || !only_frame {
+            aborted_calls.push(name.to_string());
+        }
+        ends_before = ends;
         // Counters are cumulative globals; read after each call (last wins).
         for branch in &manifest.branches {
             let gname = format!("{COUNTER_EXPORT_PREFIX}{}", branch.id);
@@ -415,13 +437,14 @@ fn run_via_wasmtime_component(options: &RunOptions<'_>) -> Result<()> {
         }
     }
 
-    let record = build_run_record(
+    let mut record = build_run_record(
         &manifest,
         &counter_values,
         options.module,
         invoked,
         stubbed_imports,
     );
+    record.trace_health.aborted_calls = aborted_calls;
     record.save(options.output)
 }
 
@@ -470,14 +493,18 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
         rows_per_decision.insert(d.id, Vec::new());
     }
     let mut trace_bytes_total: u64 = 0;
-    let mut trace_overflow_seen = false;
+    let mut missing = Missing::default();
     let mut next_row_id: u32 = 0;
 
     // v0.7.3: build branch_id → (decision_id, condition_index) lookup
     // for the trace-record parser. One entry per condition of every
     // reconstructed decision in the manifest.
     let mut branch_to_decision: HashMap<u32, (u32, u32)> = HashMap::new();
-    for d in &manifest.decisions {
+    for d in manifest
+        .decisions
+        .iter()
+        .filter(|d| manifest.is_measured(d))
+    {
         for (idx, &bid) in d.conditions.iter().enumerate() {
             let cond_idx_u32 = u32::try_from(idx).unwrap_or(u32::MAX);
             branch_to_decision.insert(bid, (d.id, cond_idx_u32));
@@ -641,15 +668,6 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
             .map_err(|e| Error::Runtime(e.into()))?;
         invoked.push(invocation_label);
 
-        // SAFETY-REVIEW: only `i32` is interpretable as a bool outcome.
-        // Other Wasm value types (`i64`, `f32`, `f64`, `v128`, ref types)
-        // are not coerced to bool — outcome stays `None`.
-        #[allow(clippy::wildcard_enum_match_arm)]
-        let outcome: Option<bool> = results.first().and_then(|v| match v {
-            Val::I32(n) => Some(*n != 0),
-            _ => None,
-        });
-
         let (brvals, brcnts) = read_per_row_globals(&mut store, &instance)?;
 
         // v0.7.2: read the trace memory header to learn how many record
@@ -660,24 +678,22 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
         // outcomes from kind=2 records.
         type IterEntry = (BTreeMap<u32, bool>, Option<bool>);
         let mut trace_iterations: BTreeMap<u32, Vec<IterEntry>> = BTreeMap::new();
+        let mut cut = false;
         if let Some(mem) = trace_memory {
             let data = mem.data(&mut store);
-            // SAFETY-REVIEW: the length check guards the indexes; the
-            // trace memory's first 12 bytes are the cursor + capacity
-            // + overflow_flag header populated by __witness_trace_reset.
-            #[allow(clippy::indexing_slicing)]
-            if data.len() >= 12 {
-                let cursor = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-                let overflow = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+            if let Some(head) = read_trace_header(data) {
+                let cursor = head.cursor;
                 let bytes_this_row = cursor.saturating_sub(TRACE_HEADER_BYTES);
                 trace_bytes_total = trace_bytes_total.saturating_add(u64::from(bytes_this_row));
-                if overflow != 0 {
-                    trace_overflow_seen = true;
-                }
+                cut = head.cut;
+                missing.overflow |= head.cut;
+                missing.old |= head.old;
+                missing.records_lost = missing.records_lost.saturating_add(head.lost);
                 if bytes_this_row > 0 {
                     trace_iterations = parse_trace_records(
                         data,
                         cursor,
+                        cut,
                         &branch_to_decision,
                         &function_to_decisions,
                         &chain_kinds,
@@ -689,10 +705,10 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
 
         if !trace_iterations.is_empty() {
             // v0.7.3 / v0.7.4 — use per-iteration trace data. Each
-            // iteration becomes its own DecisionRow. The outcome is
-            // the per-call function-return value captured by v0.7.4
-            // kind=2 trace records when available; otherwise falls
-            // back to the row-level function-return value.
+            // iteration becomes its own DecisionRow. The outcome comes from
+            // the conditions or from the return record of the decision's own
+            // function. The result of the exported call is no substitute: it
+            // can be the value of something else.
             for (dec_id, iters) in trace_iterations {
                 let dec_lookup: Option<&Decision> =
                     manifest.decisions.iter().find(|d| d.id == dec_id);
@@ -702,7 +718,7 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
                     let row_outcome = if indirect_decisions.contains(&dec_id) {
                         None
                     } else {
-                        iter_outcome.or(outcome)
+                        iter_outcome
                     };
                     // v0.13.0 — tag each row with its modal inline
                     // context. Falls out to None for pre-v0.13
@@ -734,11 +750,15 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
                     next_row_id = next_row_id.saturating_add(1);
                 }
             }
-        } else {
+        } else if !cut {
             // Fallback: v0.6.1 per-row-globals path.
             let row_id = next_row_id;
             next_row_id = next_row_id.saturating_add(1);
-            for d in &manifest.decisions {
+            for d in manifest
+                .decisions
+                .iter()
+                .filter(|d| manifest.is_measured(d))
+            {
                 let mut evaluated: BTreeMap<u32, bool> = BTreeMap::new();
                 let mut raw_brvals: BTreeMap<u32, i32> = BTreeMap::new();
                 for (cond_idx, branch_id) in d.conditions.iter().enumerate() {
@@ -755,6 +775,9 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
                         raw_brvals.insert(cond_idx_u32, val);
                     }
                 }
+                let Some(outcome) = outcome_without_trace(d, &evaluated, &brcnts) else {
+                    continue;
+                };
                 let row_ctx = row_modal_context(&evaluated, d, branch_inline_contexts);
                 let row_chain = row_modal_chain(&evaluated, d, branch_inline_chains);
                 rows_per_decision
@@ -763,11 +786,7 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
                     .push(DecisionRow {
                         row_id,
                         evaluated,
-                        outcome: if d.unobserved_tail_indirect {
-                            None
-                        } else {
-                            outcome
-                        },
+                        outcome,
                         raw_brvals,
                         inline_context: row_ctx,
                         inline_chain: row_chain,
@@ -810,12 +829,20 @@ fn run_via_embedded(options: &RunOptions<'_>) -> Result<()> {
         .map(|m| u32::try_from(m.size(&store)).unwrap_or(0))
         .unwrap_or(0);
     record.trace_health = TraceHealth {
-        overflow: trace_overflow_seen,
+        overflow: missing.overflow,
+        records_lost: missing.records_lost,
+        aborted_calls: missing.aborted_calls,
+        trace_format: if missing.old {
+            0
+        } else {
+            manifest.trace_format
+        },
         rows: row_total,
         // v0.10.0 — field renamed from `ambiguous_rows`. Same meaning
         // (trace-buffer parser produced per-iteration rows), clearer
         // name. v0.9.x run.json files still load via serde alias.
         trace_parser_active: trace_bytes_total > 0,
+        not_measured: manifest.not_measured(),
         bytes_used: trace_bytes_total,
         pages_allocated,
     };
@@ -855,13 +882,34 @@ type IterationsByDecision = BTreeMap<u32, Vec<IterationEntry>>;
 /// - For an `||` chain, symmetrically: T means short-circuit
 ///   (outcome=T), F (when last=N-1) means all-F-fall-through
 ///   (outcome=F).
-/// - For Mixed/Unknown: can't derive; caller falls back to function-
-///   return outcome.
+/// - For Mixed/Unknown: can't derive, so there is no outcome.
 fn derive_outcome(chain_kind: ChainKind, evaluated: &BTreeMap<u32, bool>) -> Option<bool> {
     match chain_kind {
         ChainKind::And | ChainKind::Or => evaluated.values().next_back().copied(),
         ChainKind::Mixed | ChainKind::Unknown => None,
     }
+}
+
+/// The outcome of a decision in a row without trace records. There are only the
+/// globals, which keep the last value of each condition: `None` (no row at all) if
+/// the decision ran more than once, because the values can come from different runs.
+/// `Some(None)` if the conditions don't determine the outcome. The result of the
+/// exported call is not used; nothing says that it is the value of this decision.
+fn outcome_without_trace<N: Copy + Into<i64>>(
+    d: &Decision,
+    evaluated: &BTreeMap<u32, bool>,
+    counts: &HashMap<u32, N>,
+) -> Option<Option<bool>> {
+    if d.conditions
+        .iter()
+        .any(|b| counts.get(b).is_some_and(|n| (*n).into() > 1))
+    {
+        return None;
+    }
+    if d.unobserved_tail_conditions > 0 || d.unobserved_tail_indirect {
+        return Some(None);
+    }
+    Some(derive_outcome(d.chain_kind, evaluated))
 }
 
 /// v0.13.0 — pick the modal `InlineContext` across the row's
@@ -954,10 +1002,107 @@ fn row_modal_context(
     }
 }
 
+/// The trace memory's header after one invocation.
+struct TraceHeader {
+    cursor: u32,
+    /// Records are missing: the writer said so, the memory is full to the last
+    /// byte (a module from v0.46 or older traps there and sets no flag), or the
+    /// harness handed over less than was written.
+    cut: bool,
+    lost: u64,
+    /// Records of a module from v0.46.4 or older. The module that ran says so here,
+    /// whatever manifest came with it: a harness can have loaded an old copy.
+    old: bool,
+}
+
+fn read_trace_header(data: &[u8]) -> Option<TraceHeader> {
+    let mut words = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b));
+    let (cursor, capacity, flag, lost) =
+        (words.next()?, words.next()?, words.next()?, words.next());
+    let shipped = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let not_shipped = cursor.saturating_sub(shipped) / TRACE_RECORD_BYTES;
+    Some(TraceHeader {
+        cursor,
+        cut: flag != 0
+            || (capacity != 0 && cursor >= capacity.saturating_add(TRACE_HEADER_BYTES))
+            || cursor > shipped,
+        lost: match lost.unwrap_or(0) & TRACE_LOST_MASK {
+            TRACE_LOST_MASK => 0, // the count stopped: not known
+            n => u64::from(n).saturating_add(u64::from(not_shipped)),
+        },
+        old: cursor > TRACE_HEADER_BYTES && lost.unwrap_or(0) >> 24 < TRACE_FORMAT,
+    })
+}
+
+/// REQ-079 — what is missing from a run, collected over its invocations.
+#[derive(Default)]
+struct Missing {
+    overflow: bool,
+    records_lost: u64,
+    aborted_calls: Vec<String>,
+    old: bool,
+}
+
+/// The run record is on disk; fail if part of the run is missing from it, or all of it.
+fn save_and_check(record: &RunRecord, output: &Path) -> Result<()> {
+    record.save(output)?;
+    let why = record
+        .trace_health
+        .incomplete()
+        .or_else(|| record.trace_health.old_rows())
+        .or_else(|| record.nothing_called());
+    match why {
+        None => Ok(()),
+        Some(why) => Err(Error::Runtime(anyhow::anyhow!(
+            "{why} The run record is in {}.",
+            output.display()
+        ))),
+    }
+}
+
+/// A decision was started in a function that records every return, and the
+/// record is missing: the call was aborted.
+fn call_was_aborted(
+    data: &[u8],
+    cursor: u32,
+    branch_to_decision: &HashMap<u32, (u32, u32)>,
+    function_to_decisions: &HashMap<u32, Vec<u32>>,
+    returns_recorded: &std::collections::BTreeSet<u32>,
+) -> bool {
+    let mut open: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let end = usize::try_from(cursor)
+        .unwrap_or(usize::MAX)
+        .min(data.len());
+    let start = usize::try_from(TRACE_HEADER_BYTES).unwrap_or(usize::MAX);
+    for b in data.get(start..end).unwrap_or_default().as_chunks::<4>().0 {
+        let word = u32::from_le_bytes(*b);
+        let (id, kind) = (word & 0xFFFF, word >> 24);
+        match kind {
+            0 => open.extend(branch_to_decision.get(&id).map(|&(dec, _)| dec)),
+            2 => {
+                for dec in function_to_decisions.get(&id).into_iter().flatten() {
+                    open.remove(dec);
+                }
+            }
+            _ => {}
+        }
+    }
+    function_to_decisions
+        .iter()
+        .filter(|(f, _)| returns_recorded.contains(f))
+        .any(|(_, decs)| decs.iter().any(|d| open.contains(d)))
+}
+
 #[allow(clippy::type_complexity)]
 fn parse_trace_records(
     data: &[u8],
     cursor: u32,
+    // The end is missing: an unfinished iteration has no outcome, so drop it.
+    cut: bool,
     branch_to_decision: &HashMap<u32, (u32, u32)>,
     function_to_decisions: &HashMap<u32, Vec<u32>>,
     chain_kinds: &HashMap<u32, ChainKind>,
@@ -982,7 +1127,7 @@ fn parse_trace_records(
             let bytes = &data[offset..offset.saturating_add(record_usize)];
             (
                 u32::from(u16::from_le_bytes([bytes[0], bytes[1]])),
-                bytes[2] != 0,
+                bytes[2],
                 bytes[3],
             )
         };
@@ -1003,8 +1148,8 @@ fn parse_trace_records(
                     let kind = chain_kinds.get(&dec_id).copied().unwrap_or_default();
                     let derived = if tail_decisions.contains(&dec_id) {
                         // #352: the last operand is unobserved, so the last
-                        // observed condition is NOT the outcome. No actual
-                        // outcome yet; leave it for the row-level fallback.
+                        // observed condition is NOT the outcome, and no return
+                        // record belongs to this iteration.
                         None
                     } else {
                         derive_outcome(kind, &finished)
@@ -1014,13 +1159,22 @@ fn parse_trace_records(
                         .or_default()
                         .push((finished, derived));
                 }
-                current.entry(dec_id).or_default().insert(cond_idx, value);
+                current
+                    .entry(dec_id)
+                    .or_default()
+                    .insert(cond_idx, value != 0);
             }
             2 => {
                 // v0.7.4 outcome: branch_id slot is the function index;
                 // value is the function's return value. Finalise every
                 // in-flight iteration of every decision in that function.
                 let function_idx = branch_id;
+                // The value of a decision is 0 or 1. Anything else is not its value.
+                let value = match value {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                };
                 let Some(decision_ids) = function_to_decisions.get(&function_idx) else {
                     continue;
                 };
@@ -1036,10 +1190,12 @@ fn parse_trace_records(
                         // return value is the outcome; the derived one
                         // (last observed condition) is wrong whenever the
                         // chain falls through into the tail.
+                        // Without one, nothing says that the function returns
+                        // the value of this decision, so it isn't used.
                         let outcome = if tail_decisions.contains(&dec_id) {
-                            Some(value)
+                            value
                         } else {
-                            derive_outcome(kind, &iter_map).or(Some(value))
+                            derive_outcome(kind, &iter_map)
                         };
                         completed
                             .entry(dec_id)
@@ -1057,7 +1213,7 @@ fn parse_trace_records(
     // Flush trailing in-progress iterations (no kind=2 outcome — but
     // we may still derive one from chain direction).
     for (dec_id, iter_map) in current {
-        if !iter_map.is_empty() {
+        if !cut && !iter_map.is_empty() {
             let kind = chain_kinds.get(&dec_id).copied().unwrap_or_default();
             let derived = if tail_decisions.contains(&dec_id) {
                 None
@@ -1163,19 +1319,29 @@ fn run_via_harness(options: &RunOptions<'_>, harness_cmd: &str) -> Result<()> {
         )));
     }
 
-    let snapshot = HarnessSnapshot::load(&snapshot_path)?;
+    let mut snapshot = HarnessSnapshot::load(&snapshot_path)?;
     match snapshot.schema.as_str() {
+        HarnessSnapshot::SCHEMA_V1 | HarnessSnapshot::SCHEMA_V2 if snapshot.aborted.is_none() => {
+            Err(Error::Runtime(anyhow::anyhow!(
+                "the harness result has no field \"aborted\", so no run record was written. \
+                 A call that didn't return leaves coverage out, and witness can't see that from \
+                 the other fields. If every call returned, add this line to the result: \
+                 \"aborted\": [], and otherwise name the calls that didn't: \"aborted\": [\"step\"],"
+            )))
+        }
         s if s == HarnessSnapshot::SCHEMA_V1 => {
             // Counters only — branch coverage, no MC/DC. Existing
             // pre-v0.9.5 behaviour, kept verbatim for compatibility.
+            let aborted_calls = snapshot.aborted.take().unwrap_or_default();
             let counter_values = snapshot.into_id_map()?;
-            let record = build_run_record(
+            let mut record = build_run_record(
                 &manifest,
                 &counter_values,
                 options.module,
                 vec![],
                 Vec::new(),
             );
+            record.trace_health.aborted_calls = aborted_calls;
             record.save(options.output)
         }
         s if s == HarnessSnapshot::SCHEMA_V2 => {
@@ -1209,12 +1375,17 @@ fn harness_v2_to_run_record(
     use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 
     let counter_values = snapshot.counters_as_id_map()?;
+    let snapshot_aborted = snapshot.aborted.unwrap_or_default();
     let rows = snapshot.rows.unwrap_or_default();
 
     // Pre-build the lookup tables that `parse_trace_records` needs.
     // Same construction as `run_via_embedded`.
     let mut branch_to_decision: HashMap<u32, (u32, u32)> = HashMap::new();
-    for d in &manifest.decisions {
+    for d in manifest
+        .decisions
+        .iter()
+        .filter(|d| manifest.is_measured(d))
+    {
         for (idx, &bid) in d.conditions.iter().enumerate() {
             let cond_idx_u32 = u32::try_from(idx).unwrap_or(u32::MAX);
             branch_to_decision.insert(bid, (d.id, cond_idx_u32));
@@ -1264,11 +1435,13 @@ fn harness_v2_to_run_record(
     let mut invoked: Vec<String> = Vec::with_capacity(rows.len());
     let mut next_row_id: u32 = 0;
     let mut trace_bytes_total: u64 = 0;
-    let mut trace_overflow_seen = false;
+    let mut missing = Missing {
+        aborted_calls: snapshot_aborted,
+        ..Missing::default()
+    };
 
     for row in &rows {
         invoked.push(row.name.clone());
-        let outcome: Option<bool> = row.outcome.map(|n| n != 0);
 
         let trace_bytes = if row.trace_b64.is_empty() {
             Vec::new()
@@ -1281,34 +1454,34 @@ fn harness_v2_to_run_record(
             })?
         };
 
-        // Read the trace memory header the same way embedded mode does:
-        // bytes 0..4 = cursor, bytes 8..12 = overflow flag.
         let mut trace_iterations: IterationsByDecision = BTreeMap::new();
-        if trace_bytes.len() >= 12 {
-            // SAFETY-REVIEW: explicit length check above.
-            #[allow(clippy::indexing_slicing)]
-            let cursor = u32::from_le_bytes([
-                trace_bytes[0],
-                trace_bytes[1],
-                trace_bytes[2],
-                trace_bytes[3],
-            ]);
-            #[allow(clippy::indexing_slicing)]
-            let overflow = u32::from_le_bytes([
-                trace_bytes[8],
-                trace_bytes[9],
-                trace_bytes[10],
-                trace_bytes[11],
-            ]);
+        let named = missing.aborted_calls.contains(&row.name);
+        let mut cut = named;
+        if let Some(head) = read_trace_header(&trace_bytes) {
+            let cursor = head.cursor;
             let bytes_this_row = cursor.saturating_sub(TRACE_HEADER_BYTES);
             trace_bytes_total = trace_bytes_total.saturating_add(u64::from(bytes_this_row));
-            if overflow != 0 {
-                trace_overflow_seen = true;
+            missing.overflow |= head.cut;
+            missing.old |= head.old;
+            missing.records_lost = missing.records_lost.saturating_add(head.lost);
+            let aborted = named
+                || call_was_aborted(
+                    &trace_bytes,
+                    cursor,
+                    &branch_to_decision,
+                    &function_to_decisions,
+                    &manifest.returns_recorded,
+                );
+            // A full memory explains a missing return record; name the call only otherwise.
+            if aborted && !head.cut && !named {
+                missing.aborted_calls.push(row.name.clone());
             }
+            cut = head.cut || aborted;
             if bytes_this_row > 0 {
                 trace_iterations = parse_trace_records(
                     &trace_bytes,
                     cursor,
+                    cut,
                     &branch_to_decision,
                     &function_to_decisions,
                     &chain_kinds,
@@ -1327,7 +1500,7 @@ fn harness_v2_to_run_record(
                     let row_outcome = if indirect_decisions.contains(&dec_id) {
                         None
                     } else {
-                        iter_outcome.or(outcome)
+                        iter_outcome
                     };
                     let row_ctx = dec_lookup
                         .map(|d| row_modal_context(&evaluated, d, branch_inline_contexts))
@@ -1349,7 +1522,7 @@ fn harness_v2_to_run_record(
                     next_row_id = next_row_id.saturating_add(1);
                 }
             }
-        } else {
+        } else if !cut {
             // Per-row-globals fallback (no trace data shipped, or
             // chain_kind=Unknown decisions). Same code-path as
             // run_via_embedded.
@@ -1359,7 +1532,11 @@ fn harness_v2_to_run_record(
             let brvals_by_id = string_map_to_id_map(&row.brvals)?;
             let brcnts_by_id = string_map_to_id_map(&row.brcnts)?;
 
-            for d in &manifest.decisions {
+            for d in manifest
+                .decisions
+                .iter()
+                .filter(|d| manifest.is_measured(d))
+            {
                 let mut evaluated: BTreeMap<u32, bool> = BTreeMap::new();
                 let mut raw_brvals: BTreeMap<u32, i32> = BTreeMap::new();
                 for (cond_idx, branch_id) in d.conditions.iter().enumerate() {
@@ -1377,6 +1554,9 @@ fn harness_v2_to_run_record(
                         raw_brvals.insert(cond_idx_u32, val_i32);
                     }
                 }
+                let Some(outcome) = outcome_without_trace(d, &evaluated, &brcnts_by_id) else {
+                    continue;
+                };
                 let row_ctx = row_modal_context(&evaluated, d, branch_inline_contexts);
                 let row_chain = row_modal_chain(&evaluated, d, branch_inline_chains);
                 rows_per_decision
@@ -1385,11 +1565,7 @@ fn harness_v2_to_run_record(
                     .push(DecisionRow {
                         row_id,
                         evaluated,
-                        outcome: if d.unobserved_tail_indirect {
-                            None
-                        } else {
-                            outcome
-                        },
+                        outcome,
                         raw_brvals,
                         inline_context: row_ctx,
                         inline_chain: row_chain,
@@ -1416,9 +1592,17 @@ fn harness_v2_to_run_record(
     let row_total = u64::try_from(rows.len()).unwrap_or(u64::MAX);
     record.decisions = decisions;
     record.trace_health = TraceHealth {
-        overflow: trace_overflow_seen,
+        overflow: missing.overflow,
+        records_lost: missing.records_lost,
+        aborted_calls: missing.aborted_calls,
+        trace_format: if missing.old {
+            0
+        } else {
+            manifest.trace_format
+        },
         rows: row_total,
         trace_parser_active: trace_bytes_total > 0,
+        not_measured: manifest.not_measured(),
         bytes_used: trace_bytes_total,
         // v0.9.8 — harness mode can't directly query the wasm memory;
         // we'd need the harness to ship pages explicitly in v3 of the
@@ -1576,7 +1760,10 @@ fn build_run_record(
         invoked,
         branches,
         decisions: vec![],
-        trace_health: TraceHealth::default(),
+        trace_health: TraceHealth {
+            not_measured: manifest.not_measured(),
+            ..TraceHealth::default()
+        },
         stubbed_imports,
     }
 }
@@ -1698,6 +1885,52 @@ mod tests {
             total >= 1,
             "the taken branch arm must register a hit via the coredump (got {total})"
         );
+    }
+
+    /// REQ-079 — a component that ends by itself, before the injected trap, is not complete:
+    /// at `unreachable`, or inside an export that another export called.
+    #[test]
+    fn component_backend_notices_a_trap_of_the_program() {
+        for (body, complete) in [
+            ("(if (global.get $g) (then nop))", true),
+            ("(if (global.get $g) (then unreachable))", false),
+            ("(if (global.get $g) (then (drop (call $inner))))", false),
+        ] {
+            let comp = wat::parse_str(format!(
+                r#"(component
+                  (core module $m
+                    (global $g (mut i32) (i32.const 1))
+                    (func $inner (export "inner") (result i32) i32.const 3)
+                    (func (export "run") (result i32) {body}
+                      (if (result i32) (global.get $g) (then i32.const 10) (else i32.const 20))))
+                  (core instance $i (instantiate $m))
+                  (func (export "run") (result s32) (canon lift (core func $i "run"))))"#
+            ))
+            .unwrap();
+            let dir = tempdir().unwrap();
+            let [src, inst, out] = ["c.wasm", "i.wasm", "run.json"].map(|n| dir.path().join(n));
+            std::fs::write(&src, &comp).unwrap();
+            witness_core::instrument::instrument_file_in_place(&src, &inst).unwrap();
+            let ran = run_module(&RunOptions {
+                module: &inst,
+                manifest: witness_core::instrument::Manifest::path_for(&inst),
+                output: &out,
+                invoke: vec!["run".to_string()],
+                invoke_with_args: vec![],
+                call_start: false,
+                invoke_all: false,
+                harness: None,
+                component_backend: true,
+                stub_imports: None,
+            });
+            assert_eq!(ran.is_ok(), complete, "{body}: {ran:?}");
+            if let Err(e) = ran {
+                assert!(
+                    format!("{e}").contains("1 call(s) did not return"),
+                    "{body}: {e}"
+                );
+            }
+        }
     }
 
     // #194 — the real WIT shape: functions live inside an *exported interface
@@ -1831,6 +2064,9 @@ mod tests {
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -1892,6 +2128,9 @@ mod tests {
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -1945,6 +2184,9 @@ mod tests {
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -1957,7 +2199,8 @@ mod tests {
         let harness_cmd = r#"cat > "$WITNESS_OUTPUT" <<'EOF'
 {
   "schema": "witness-harness-v1",
-  "counters": { "0": 7 }
+  "counters": { "0": 7 },
+  "aborted": []
 }
 EOF"#;
         let options = RunOptions {
@@ -2008,6 +2251,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2065,6 +2311,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2126,6 +2375,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2152,7 +2404,8 @@ EOF"#;
                   "brcnts": {{}},
                   "trace_b64": "{trace_b64}"
                 }}
-              ]
+              ],
+              "aborted": []
             }}"#
         );
         let harness_cmd = format!(
@@ -2205,6 +2458,9 @@ EOF"#
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2278,6 +2534,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2375,6 +2634,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries.clone(),
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2476,6 +2738,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: wasm_path.to_string_lossy().into_owned(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: entries,
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),
@@ -2514,6 +2779,9 @@ EOF"#;
             witness_version: "test".to_string(),
             module_source: "fake".to_string(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: witness_core::instrument::TRACE_FORMAT,
             branches: vec![],
             decisions: vec![],
             branch_inline_contexts: std::collections::BTreeMap::new(),

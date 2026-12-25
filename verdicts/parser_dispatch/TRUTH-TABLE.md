@@ -143,6 +143,7 @@ runs the 6 rows, the report looks substantively different — and that
 difference is itself useful evidence:
 
 ```
+# witness v0.6.5; since v0.46.5 nothing is counted as proved
 $ witness report --input parser_dispatch.run.json --format mcdc
 decisions: 1/7 full MC/DC; conditions: 7 proved, 15 gap, 5 dead
 ```
@@ -175,7 +176,7 @@ exposes 33 br_ifs across 7 decisions. Witness measures what the
 optimizer left as branches, including stdlib internals invoked by
 the user's source. The trade-off:
 
-- **Pro:** witness reports MC/DC over **all the code that actually
+- **Pro:** witness reports branches over **all the code that actually
   ran**, not just the user's hand-written predicate. That's the real
   attack surface for a safety-critical claim.
 - **Pro:** the user can see *exactly* which `memchr` paths their
@@ -184,7 +185,7 @@ the user's source. The trade-off:
   code).
 - **Con:** the report is harder to read at first because it includes
   decisions the user didn't write. The user is responsible for
-  deciding which decisions are in scope for their MC/DC claim
+  deciding which decisions are in scope for them
   (typically: only those whose source is part of the qualified
   domain).
 

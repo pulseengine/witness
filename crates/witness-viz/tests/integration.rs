@@ -106,12 +106,12 @@ async fn end_to_end_smoke() {
     write_fake_bundle(&reports_dir, "foo");
 
     let state = AppState::new(reports_dir);
-    let app = witness_viz::router(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");
     let addr = listener.local_addr().expect("local_addr");
+    let app = witness_viz::router(state, witness_viz::AllowedHosts::new(addr, &[]));
 
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -152,8 +152,8 @@ async fn end_to_end_smoke() {
     assert_eq!(r.status(), 200);
     let body = r.text().await.expect("text");
     assert!(body.contains("Truth table"));
-    assert!(body.contains("Independent-effect pairs"));
-    assert!(body.contains("isolates c0"));
+    assert!(body.contains("Pairs of rows per branch"));
+    assert!(body.contains("NOT VERIFIED"));
 
     // /api/v1/summary
     let r = client
@@ -165,7 +165,8 @@ async fn end_to_end_smoke() {
     let summary: serde_json::Value = r.json().await.expect("json");
     assert_eq!(summary["verdicts"], 1);
     assert_eq!(summary["decisions_total"], 2);
-    assert_eq!(summary["decisions_full_mcdc"], 1);
+    assert_eq!(summary["decisions_full_mcdc"], 0);
+    assert_eq!(summary["conditions_gap"], 4);
     assert_eq!(summary["branches"], 4);
 
     // /api/v1/verdicts

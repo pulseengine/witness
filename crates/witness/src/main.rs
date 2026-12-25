@@ -1,4 +1,4 @@
-//! witness — MC/DC-style branch coverage for WebAssembly components.
+//! witness — branch coverage for WebAssembly, with a truth table for every decision.
 //!
 //! See `README.md` for the full argument, `DESIGN.md` for architecture and
 //! the decision-granularity open question, and `artifacts/requirements.yaml`
@@ -19,8 +19,11 @@ use witness::run;
     // installed binary's name.
     name = env!("CARGO_BIN_NAME"),
     version,
-    about = "MC/DC-style branch coverage for WebAssembly.",
-    long_about = None
+    about = "Branch coverage for WebAssembly, with a truth table for every decision.",
+    long_about = None,
+    after_help = "witness shows which branches of your module the tests took, measured on an \
+                  instrumented copy. It can't tell whether every condition in the source was shown. \
+                  That has to be measured in the compiler, before it merges conditions."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -56,6 +59,9 @@ enum Command {
     /// `--harness <cmd>` switches to subprocess mode: witness spawns the
     /// command with WITNESS_MODULE / WITNESS_MANIFEST / WITNESS_OUTPUT env
     /// vars set, and the harness writes a counter snapshot before exit.
+    ///
+    /// witness sets no time or memory limit for the measured program; measure
+    /// untrusted programs only in a sandbox of your own.
     Run {
         /// Path to the instrumented module.
         module: PathBuf,
@@ -133,6 +139,11 @@ enum Command {
         /// behaviour (usually a stdlib/generated file).
         #[arg(long, value_enum, default_value_t = AttributionArg::Outermost)]
         attribution: AttributionArg,
+        /// Exit with 0 even when the run has nothing to report on: no decisions
+        /// in the MC/DC formats, no branches in `text` and `json`. Without this
+        /// option such a report is still printed, but the exit code is 1.
+        #[arg(long)]
+        allow_empty: bool,
     },
 
     /// v0.36 (REQ-058) — cross-check two run JSON files from different
@@ -190,18 +201,17 @@ enum Command {
         output: PathBuf,
     },
 
-    /// Emit an in-toto Statement (unwrapped) carrying coverage or MC/DC
-    /// data as a witness predicate. Sigil wraps and signs the statement;
+    /// Emit an in-toto Statement (unwrapped) carrying branch counts or truth
+    /// tables as a witness predicate. Sigil wraps and signs the statement;
     /// witness produces the body.
     ///
     /// `--kind coverage` (default) emits the
     /// `https://pulseengine.eu/witness-coverage/v1` branch-summary
     /// predicate. `--kind mcdc` (v0.10.0) emits the
     /// `https://pulseengine.eu/witness-mcdc/v1` predicate carrying the
-    /// full per-decision truth tables, condition pairs, interpretation,
-    /// and a sha256 binding the envelope to the canonical-JSON report
-    /// — closing the long-standing gap that left the MC/DC verdict
-    /// unsigned next to the signed branch summary.
+    /// per-decision truth tables, and a sha256 binding
+    /// the envelope to the canonical-JSON report. It calls no condition
+    /// proved: what isn't verified counts as a gap.
     Predicate {
         /// Path to a run JSON (typically the output of `witness merge`).
         #[arg(long)]
@@ -237,6 +247,10 @@ enum Command {
         /// Output path for the JSON Statement.
         #[arg(short, long, default_value = "witness-predicate.json")]
         output: PathBuf,
+        /// Accept a run without decisions or branches to measure. Only for a
+        /// module that really has none; a cut-off run is never accepted.
+        #[arg(long = "allow-empty")]
+        allow_empty: bool,
     },
 
     /// Compute the coverage / branch-set delta between two manifests
@@ -273,6 +287,10 @@ enum Command {
         /// Output path for the DSSE envelope JSON.
         #[arg(short, long, default_value = "witness-envelope.json")]
         output: PathBuf,
+        /// Accept a run without decisions or branches to measure. Only for a
+        /// module that really has none; a cut-off run is never accepted.
+        #[arg(long = "allow-empty")]
+        allow_empty: bool,
     },
 
     /// Generate a fresh Ed25519 keypair (raw 64-byte secret + 32-byte
@@ -349,6 +367,9 @@ enum Command {
     /// no-arg export auto-invoked, outputs written under
     /// `target/witness/`. Override any of those with the flags
     /// below.
+    ///
+    /// witness sets no time or memory limit for the measured program; measure
+    /// untrusted programs only in a sandbox of your own.
     All {
         /// Path to the cargo project (directory containing
         /// Cargo.toml). Defaults to the current directory.
@@ -389,6 +410,10 @@ enum Command {
         /// and report. Defaults to `target/witness/`.
         #[arg(long, default_value = "target/witness")]
         output_dir: PathBuf,
+        /// Accept a run without decisions or branches to measure. Only for a
+        /// module that really has none; a cut-off run is never accepted.
+        #[arg(long = "allow-empty")]
+        allow_empty: bool,
     },
 
     /// Scaffold a new witness fixture project (v0.9.10+). Writes a
@@ -396,7 +421,7 @@ enum Command {
     /// `.gitignore` into `<dir>/<name>/` (default dir: cwd). The
     /// fixture is a minimal `no_std` Rust crate with five no-arg
     /// `run_row_*` exports wired to a 3-condition decision so
-    /// reviewers can see witness reconstruct full MC/DC end-to-end.
+    /// reviewers can see witness reconstruct a real decision end-to-end.
     /// Eliminates the fiddly setup of cdylib + wasm32-unknown-unknown
     /// + debuginfo=2 + panic=abort + black_box that new users hit.
     New {
@@ -436,9 +461,17 @@ enum Command {
         /// Port to listen on.
         #[arg(long, default_value_t = 3037)]
         port: u16,
-        /// Bind address (default 127.0.0.1 — localhost only).
+        /// Bind address (default 127.0.0.1 — localhost only). There is no
+        /// login: with another address, everybody who can reach it can
+        /// read the reports.
         #[arg(long, default_value = "127.0.0.1")]
         bind: String,
+        /// Also answer to this name, for example behind a proxy or a
+        /// forwarded port. Can be given more than once. With `--bind
+        /// 0.0.0.0` or `--bind [::]`, name the machine's own address here
+        /// to open the dashboard from another machine.
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
     },
 
     /// Walk every page of the viz dashboard and write static HTML to a
@@ -473,7 +506,7 @@ enum Command {
         site_dir: PathBuf,
     },
 
-    /// Emit a Markdown MC/DC coverage delta between two report sets
+    /// Emit a Markdown delta of gaps and missing rows between two report sets
     /// (base vs head) for posting as a PR comment. Each path may be a
     /// verdict-evidence directory or a single report.json. Writes to
     /// stdout, or --out FILE. Spawns witness-viz. v0.25+.
@@ -519,14 +552,14 @@ enum ReportFormat {
     Text,
     /// Machine-readable JSON branch coverage for tools (rivet, CI).
     Json,
-    /// Human-readable MC/DC truth tables, verdicts, gap analysis (v0.6).
+    /// Human-readable truth tables, and the rows that are missing (v0.6).
     Mcdc,
-    /// Machine-readable MC/DC JSON, schema https://pulseengine.eu/witness-mcdc/v1 (v0.6).
+    /// The same as JSON; its field `schema` names the version (v0.6).
     McdcJson,
-    /// Per-file MC/DC roll-up table (v0.7.1) — usable on httparse-scale runs
+    /// Per-file roll-up table (v0.7.1) — usable on httparse-scale runs
     /// where the per-decision detail report is unreadable.
     McdcRollup,
-    /// Per-file MC/DC roll-up as JSON (v0.7.1).
+    /// Per-file roll-up as JSON (v0.7.1).
     McdcRollupJson,
 }
 
@@ -579,8 +612,8 @@ enum PredicateKind {
     /// `https://pulseengine.eu/witness-coverage/v1` — branch summary
     /// (total / covered / per-function / uncovered). v0.9.x default.
     Coverage,
-    /// `https://pulseengine.eu/witness-mcdc/v1` — MC/DC truth tables,
-    /// condition pairs, interpretation, gap-closure recommendations,
+    /// `https://pulseengine.eu/witness-mcdc/v1` — truth tables, gaps
+    /// and suggested rows,
     /// plus a sha256 binding the envelope to the canonical-JSON report.
     /// v0.10.0; closes E1 BUG-2 / B1.
     Mcdc,
@@ -699,6 +732,24 @@ fn main() -> Result<()> {
                                 );
                                 eprintln!("         source attribution.");
                             }
+                            ManifestWarning::DecisionsNotTraced { count } => {
+                                eprintln!(
+                                    "warning: the module has more than 65,536 branches. {count} decision(s) are beyond"
+                                );
+                                eprintln!(
+                                    "         that and get no MC/DC result; their branches are counted."
+                                );
+                            }
+                            ManifestWarning::HiddenBranches { functions } => {
+                                eprintln!(
+                                    "warning: {} function(s) have branches inside try or try_table, or br_on_*.",
+                                    functions.len()
+                                );
+                                eprintln!(
+                                    "         witness doesn't measure those, so the decisions of these functions"
+                                );
+                                eprintln!("         get no MC/DC result: {}", functions.join(", "));
+                            }
                             ManifestWarning::BranchesOutsideLineTable { count } => {
                                 eprintln!(
                                     "warning: {count} branch(es) fell outside the DWARF line table and were"
@@ -804,6 +855,7 @@ fn main() -> Result<()> {
             input,
             format,
             attribution,
+            allow_empty,
         } => {
             // SAFETY-REVIEW: CLI's job is to write the report to stdout;
             // `println!` is the intended output channel for end users.
@@ -840,6 +892,7 @@ fn main() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&rollup)?);
                 }
             }
+            check_report(&input, format, allow_empty)?;
         }
         Command::Merge { inputs, output } => {
             witness_core::run_record::merge_files(&inputs, &output)?;
@@ -852,6 +905,7 @@ fn main() -> Result<()> {
             kind,
             mcdc_schema,
             output,
+            allow_empty,
         } => {
             // v0.10.0 — when `--original` is omitted, fall back to the
             // pre-instrumentation digest the manifest captured at
@@ -952,6 +1006,9 @@ fn main() -> Result<()> {
                     serde_json::Value::Array(test_cases),
                 );
             }
+            if let Err(problem) = witness_core::measured::check_statement(&stmt, allow_empty) {
+                anyhow::bail!("no predicate written: {problem}");
+            }
             witness_core::predicate::save_statement(&stmt, &output)?;
             // v0.9.11 — chatty success.
             #[allow(clippy::print_stdout)]
@@ -992,12 +1049,14 @@ fn main() -> Result<()> {
             secret_key,
             key_id,
             output,
+            allow_empty,
         } => {
             witness_core::attest::sign_predicate_file(
                 &predicate,
                 &secret_key,
                 &output,
                 key_id.as_deref(),
+                allow_empty,
             )?;
             // v0.9.11 — chatty success (matches keygen / verify).
             #[allow(clippy::print_stdout)]
@@ -1088,6 +1147,7 @@ fn main() -> Result<()> {
         } => {
             let manifest_loaded = witness_core::instrument::Manifest::load(&manifest)?;
             let record = witness_core::run_record::RunRecord::load(&run)?;
+            refuse_partial(&record)?;
             witness_core::lcov::emit_lcov_files(&manifest_loaded, &record, &output, &overview)?;
         }
         Command::Quickstart => {
@@ -1105,6 +1165,7 @@ fn main() -> Result<()> {
             invoke,
             invoke_with_args,
             output_dir,
+            allow_empty,
         } => {
             run_all(
                 &manifest_path,
@@ -1114,6 +1175,7 @@ fn main() -> Result<()> {
                 invoke,
                 invoke_with_args,
                 &output_dir,
+                allow_empty,
             )?;
         }
         Command::New {
@@ -1144,8 +1206,9 @@ fn main() -> Result<()> {
             reports_dir,
             port,
             bind,
+            allow_host,
         } => {
-            run_viz(&reports_dir, port, &bind)?;
+            run_viz(&reports_dir, port, &bind, &allow_host)?;
         }
         Command::RivetEvidence {
             run,
@@ -1155,6 +1218,7 @@ fn main() -> Result<()> {
             output,
         } => {
             let record = witness_core::run_record::RunRecord::load(&run)?;
+            refuse_partial(&record)?;
             let map = witness_core::rivet_evidence::RequirementMap::load(&requirement_map)?;
             let flat = map.flatten()?;
             let file = witness_core::rivet_evidence::build_evidence(
@@ -1257,11 +1321,11 @@ fn scaffold_fixture(
         println!();
         if all_exports {
             println!(
-                "v0.11.3 row-per-export shape: 5 no-arg `run_row_*` exports driven by\n  `witness run --invoke-all` auto-discovery; 1/1 decisions full MC/DC."
+                "v0.11.3 row-per-export shape: 5 no-arg `run_row_*` exports driven by\n  `witness run --invoke-all` auto-discovery. Expect a gap for\n  every condition: the first two aren't verified, the third has no branch at all."
             );
         } else {
             println!(
-                "Single typed-arg export (`is_leap`) driven by 5 years; 1/1 decisions\n  full MC/DC, 2 conditions proved (rustc fuses the third condition)."
+                "Single typed-arg export (`is_leap`) driven by 5 years. Expect 2 gaps,\n  not verified; the third condition has no branch, so witness doesn't measure it."
             );
         }
     }
@@ -1317,10 +1381,10 @@ const SCAFFOLD_LIB_RS: &str = r#"//! Witness fixture: scaffolded by `witness new
 //! conditions in mixed AND/OR shape. Modular arithmetic blocks the
 //! constant-fold + bitwise-collapse rustc would otherwise apply to
 //! plain `(a && b) || c` over bools. Witness reconstructs **one
-//! decision with two conditions** (rustc fuses the `% 400 == 0`
-//! check into the same `br_if` chain as the first two), and the five
-//! rows in run.sh prove independent effect of those two conditions
-//! under masking MC/DC (DO-178C accepted).
+//! decision with two conditions**. The third (`% 400 == 0`) gets no
+//! branch of its own, so witness doesn't measure it. The five rows
+//! in run.sh take the first two branches both ways; both are still
+//! reported as a gap, not verified.
 //!
 //! v0.9.11+: this fixture exports a single `is_leap` function and
 //! drives it via `--invoke-with-args` (v0.9.6 typed-arg form). That
@@ -1374,8 +1438,8 @@ echo "built: $SCRIPT_DIR/verdict_{{NAME_SNAKE}}.wasm ($(wc -c < "$SCRIPT_DIR/ver
 
 const SCAFFOLD_RUN_SH: &str = r#"#!/usr/bin/env bash
 # End-to-end pipeline: build → instrument → run → report.
-# Expected outcome: 1 decision reconstructed; 2 conditions proved
-# under masking MC/DC (rustc fuses the third — see lib.rs comment).
+# Expected outcome: 1 decision, 2 gaps (not verified); the third condition
+# is not measured (see the lib.rs comment).
 #
 # v0.9.11+: also emits the verdict-evidence/{{NAME_SNAKE}}/ layout
 # that `witness viz` consumes, so the next step ("./run.sh && witness
@@ -1393,7 +1457,7 @@ WITNESS="${WITNESS:-witness}"
 #   2001  → c0=F                      → outcome F
 #   2004  → c0=T, c1=T                → outcome T (a&&b carries)
 #   2100  → c0=T, c1=F, c2=F          → outcome F
-#   2000  → c0=T, c1=F, c2=T          → outcome T (% 400 fused with a&&b)
+#   2000  → c0=T, c1=F, c2=T          → outcome T (% 400 decides, not measured)
 #   1900  → c0=T, c1=F, c2=F          → outcome F (independent of 2100)
 "$WITNESS" run instrumented.wasm \
     --invoke-with-args 'is_leap:2001' \
@@ -1494,8 +1558,8 @@ pub extern "C" fn run_row_4() -> i32 { check(1900) } // c0=T, c1=F, c2=F (≠row
 const SCAFFOLD_RUN_SH_ALL_EXPORTS: &str = r#"#!/usr/bin/env bash
 # End-to-end pipeline (row-per-export shape, v0.11.3+):
 #   build → instrument → run --invoke-all → report → bundle.
-# Expected outcome: 1 decision reconstructed; 2 conditions proved
-# under masking MC/DC (rustc fuses the third — see lib.rs comment).
+# Expected outcome: 1 decision, 2 gaps (not verified); the third condition
+# is not measured (see the lib.rs comment).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -1603,7 +1667,12 @@ fn run_viz_pages_index(site_dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn run_viz(reports_dir: &std::path::Path, port: u16, bind: &str) -> Result<()> {
+fn run_viz(
+    reports_dir: &std::path::Path,
+    port: u16,
+    bind: &str,
+    allow_host: &[String],
+) -> Result<()> {
     let bin = std::env::var_os("WITNESS_VIZ_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("witness-viz"));
@@ -1614,6 +1683,7 @@ fn run_viz(reports_dir: &std::path::Path, port: u16, bind: &str) -> Result<()> {
         .arg(port.to_string())
         .arg("--bind")
         .arg(bind)
+        .args(allow_host.iter().flat_map(|h| ["--allow-host", h]))
         .status()
         .map_err(|e| {
             anyhow::anyhow!(
@@ -1649,11 +1719,41 @@ fn init_tracing(verbosity: u8) {
         .init();
 }
 
+/// REQ-079 — LCOV and rivet evidence have no place for "part of this run is
+/// missing", and only programs read them. So no file is written.
+fn refuse_partial(record: &witness_core::run_record::RunRecord) -> Result<()> {
+    // SAFETY-REVIEW: a user-facing warning, not a log line.
+    #[allow(clippy::print_stderr)]
+    if let Some(line) = record.trace_health.not_measured_line() {
+        eprintln!("warning: {line} The file doesn't say so.");
+    }
+    let why = record.trace_health.incomplete();
+    match why.or_else(|| record.nothing_called()) {
+        Some(why) => anyhow::bail!("no file written: {why}"),
+        None => Ok(()),
+    }
+}
+
+/// REQ-079 — fail when the report says nothing about the tests, or not all of it.
+fn check_report(input: &std::path::Path, format: ReportFormat, allow_empty: bool) -> Result<()> {
+    use witness_core::measured::{check_branches, check_mcdc};
+    let checked = if matches!(format, ReportFormat::Text | ReportFormat::Json) {
+        check_branches(&witness_core::report::from_run_file(input)?, allow_empty)
+    } else {
+        check_mcdc(
+            &witness_core::mcdc_report::from_run_file(input)?,
+            allow_empty,
+        )
+    };
+    checked.map_err(|problem| anyhow::anyhow!("{problem}"))
+}
+
 /// End-to-end pipeline implementation for `witness all` / `cargo
 /// witness all`. Runs `cargo build`, locates the produced wasm
 /// artifact, instruments it, runs it, and prints a report — the
 /// manual `cargo build && witness instrument && witness run &&
 /// witness report` sequence in one command.
+#[allow(clippy::too_many_arguments)] // one per command line option
 fn run_all(
     manifest_path: &std::path::Path,
     target: &str,
@@ -1662,6 +1762,7 @@ fn run_all(
     invoke: Vec<String>,
     invoke_with_args: Vec<String>,
     output_dir: &std::path::Path,
+    allow_empty: bool,
 ) -> Result<()> {
     use std::process::{Command as Cmd, Stdio};
 
@@ -1765,7 +1866,7 @@ fn run_all(
     {
         println!("{}", report.to_text());
     }
-    Ok(())
+    check_report(&run_output, ReportFormat::Text, allow_empty)
 }
 
 /// Walk cargo's `--message-format=json-render-diagnostics` stdout

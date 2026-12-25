@@ -1,6 +1,6 @@
-// witness — MC/DC reporter as a Wasm Component.
+// witness — branch coverage reporter as a Wasm Component.
 //
-// Exposes the v0.6 MC/DC reporter as a callable Component-Model
+// Exposes the reporter as a callable Component-Model
 // interface so downstream consumers can compose witness-core into a
 // `wac plug` graph or invoke it via `wasmtime serve` without
 // rebuilding the workspace.
@@ -12,11 +12,11 @@ package pulseengine:witness@0.7.0;
 
 interface reporter {
     /// Take a serialised RunRecord JSON (schema "3" or older) and
-    /// produce the human-readable MC/DC truth-table report. Returns
+    /// produce the human-readable truth-table report. Returns
     /// an error string if the input is malformed.
     report-text: func(run-json: string) -> result<string, string>;
 
-    /// Same input, return the machine-readable MC/DC JSON report
+    /// Same input, return the machine-readable truth-table report as JSON
     /// (schema URL https://pulseengine.eu/witness-mcdc/v1).
     report-json: func(run-json: string) -> result<string, string>;
 

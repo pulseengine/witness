@@ -33,8 +33,8 @@ pub struct RunRecord {
     /// DWARF, or when the harness path didn't surface row data.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<DecisionRecord>,
-    /// v0.6 — health of the per-row capture path. Reporters MUST refuse
-    /// to emit MC/DC verdicts when `overflow` is true.
+    /// v0.6 — health of the per-row capture path. See
+    /// [`TraceHealth::incomplete`].
     #[serde(default)]
     pub trace_health: TraceHealth,
     /// v0.41 (#180) — component imports that were *synthesised* (stubbed) to run
@@ -155,15 +155,10 @@ pub struct DecisionRow {
     pub inline_chain: Option<Vec<crate::instrument::InlineContext>>,
 }
 
-/// Health of the per-row capture path. The reporter refuses MC/DC verdicts
-/// when `overflow` is true.
+/// Health of the per-row capture path. See [`TraceHealth::incomplete`].
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct TraceHealth {
-    /// True if the per-row capture saturated any per-condition counter.
-    /// In the per-row-globals scheme, this means a condition was
-    /// evaluated more than once between row markers — degenerate for
-    /// our verdict suite (each row invokes the predicate once) but
-    /// expected for v0.7's loop-bearing programs.
+    /// True if the trace memory was full, so records are missing.
     #[serde(default)]
     pub overflow: bool,
     /// Total rows captured.
@@ -196,6 +191,92 @@ pub struct TraceHealth {
     /// `witness instrument` time. Default 16 (= 1 MiB).
     #[serde(default)]
     pub pages_allocated: u32,
+    /// REQ-079 — trace records that found no room. 0 with `overflow` set means
+    /// that the number is not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub records_lost: u64,
+    /// REQ-079 — invocations that did not return.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aborted_calls: Vec<String>,
+    /// [`crate::instrument::TRACE_FORMAT`] of the module that ran; 0 up to v0.46.4.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub trace_format: u32,
+    /// Functions (local index, name and reason) whose decisions get no result,
+    /// see [`crate::instrument::Manifest::not_measured`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_measured: BTreeMap<u32, String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl TraceHealth {
+    /// First line of every report when some functions could not be measured.
+    pub fn not_measured_line(&self) -> Option<String> {
+        const SHOWN: usize = 10;
+        let n = self.not_measured.len();
+        let names: Vec<&str> = self
+            .not_measured
+            .values()
+            .take(SHOWN)
+            .map(String::as_str)
+            .collect();
+        let more = match n.saturating_sub(SHOWN) {
+            0 => String::new(),
+            m => format!("; and {m} more"),
+        };
+        (n > 0).then(|| {
+            format!(
+                "NOT MEASURED: {n} function(s): {}{more}. Their decisions get no MC/DC result.",
+                names.join("; ")
+            )
+        })
+    }
+
+    /// Why the rows of this run can't be relied on, although none is missing:
+    /// a module instrumented by v0.46.4 or older wrote them. Branch counts are
+    /// not affected.
+    pub fn old_rows(&self) -> Option<String> {
+        (self.trace_parser_active && self.trace_format < crate::instrument::TRACE_FORMAT).then(
+            || {
+                "INCOMPLETE: this comes from a module instrumented by witness v0.46.4 or older, \
+                 which can record a condition wrongly or leave it out. Instrument the module again \
+                 with this version, then run it again. Nothing here counts as full MC/DC."
+                    .to_string()
+            },
+        )
+    }
+
+    /// Why this run is not complete; `None` when nothing is known to be missing.
+    pub fn incomplete(&self) -> Option<String> {
+        let mut why = Vec::new();
+        if self.overflow {
+            let lost = match self.records_lost {
+                0 => "an unknown number of records lost".to_string(),
+                1 => "1 record lost".to_string(),
+                n => format!("{n} records lost"),
+            };
+            why.push(format!(
+                "the trace memory was full, {lost}. Instrument again with a higher \
+                 WITNESS_TRACE_PAGES"
+            ));
+        }
+        if !self.aborted_calls.is_empty() {
+            why.push(format!(
+                "{} call(s) did not return: {}",
+                self.aborted_calls.len(),
+                self.aborted_calls.join(", ")
+            ));
+        }
+        (!why.is_empty()).then(|| {
+            format!(
+                "INCOMPLETE: {}. Part of the run is missing, so nothing here counts as full MC/DC.",
+                why.join("; ")
+            )
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -226,6 +307,22 @@ impl BranchHit {
 }
 
 impl RunRecord {
+    /// REQ-079 — set when the module has branches, no call was recorded and none was reached.
+    /// Without any branch it is not judged here: the report says so and takes `--allow-empty`.
+    pub fn nothing_called(&self) -> Option<String> {
+        let called = self
+            .invoked
+            .iter()
+            .any(|n| !n.starts_with("__witness_trace_bytes="));
+        let reached = self.branches.iter().any(|b| b.hits > 0)
+            || self.decisions.iter().any(|d| !d.rows.is_empty());
+        (!self.branches.is_empty() && !called && !reached).then(|| {
+            "nothing was measured: no function was called, or none that reaches a branch. \
+             Name one with --invoke, or call one in the harness."
+                .to_string()
+        })
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         let json = serde_json::to_string_pretty(self).map_err(Error::Serde)?;
         std::fs::write(path, json).map_err(Error::Io)
@@ -253,7 +350,7 @@ impl RunRecord {
 ///   data give full MC/DC truth tables.
 ///
 /// The `rows` field is required for v2 and ignored for v1. Existing v1
-/// harnesses keep working unchanged.
+/// harnesses need one addition since v0.46.5: `aborted`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct HarnessSnapshot {
     pub schema: String,
@@ -265,6 +362,12 @@ pub struct HarnessSnapshot {
     /// `__witness_trace_reset` + `__witness_row_reset` called before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<HarnessRow>>,
+
+    /// REQ-079 — names of the calls that did not return (trap, exit). Both
+    /// schemas; an empty list says that every call returned. Without this field
+    /// `witness run` refuses the snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aborted: Option<Vec<String>>,
 }
 
 /// One row's worth of captured state in a v2 harness snapshot.
@@ -275,8 +378,8 @@ pub struct HarnessSnapshot {
 pub struct HarnessRow {
     /// Name of the export the harness invoked for this row.
     pub name: String,
-    /// First i32 result of the export, interpreted as bool. `None` for
-    /// void-returning exports.
+    /// First i32 result of the export. Read but not used since v0.46.5: it
+    /// can be the value of something other than the decision.
     #[serde(default)]
     pub outcome: Option<i32>,
     /// `__witness_brval_<id>` global value at end-of-row.
@@ -426,6 +529,24 @@ pub fn merge_records(records: &[RunRecord]) -> Result<RunRecord> {
             .map(|r| r.trace_health.pages_allocated)
             .max()
             .unwrap_or(0),
+        records_lost: records
+            .iter()
+            .fold(0, |n, r| r.trace_health.records_lost.saturating_add(n)),
+        aborted_calls: records
+            .iter()
+            .flat_map(|r| r.trace_health.aborted_calls.iter().cloned())
+            .collect(),
+        // One old run spoils the rows of all.
+        trace_format: records
+            .iter()
+            .filter(|r| r.trace_health.trace_parser_active)
+            .map(|r| r.trace_health.trace_format)
+            .min()
+            .unwrap_or(crate::instrument::TRACE_FORMAT),
+        not_measured: records
+            .iter()
+            .flat_map(|r| r.trace_health.not_measured.clone())
+            .collect(),
     };
 
     Ok(RunRecord {

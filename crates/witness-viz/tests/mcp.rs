@@ -1,6 +1,6 @@
 //! MCP-over-HTTP integration tests. Spins up the Axum router on an
 //! ephemeral port and exercises the JSON-RPC envelope against a fake
-//! verdict bundle that contains both a fully-proved and a gap condition.
+//! verdict bundle that contains a condition with and one without a pair of rows.
 
 use std::path::PathBuf;
 
@@ -64,12 +64,12 @@ async fn spawn() -> (String, tokio::task::JoinHandle<()>, tempfile::TempDir) {
     write_fixture(&reports_dir, "alpha");
 
     let state = AppState::new(reports_dir);
-    let app = witness_viz::router(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");
     let addr = listener.local_addr().expect("local_addr");
+    let app = witness_viz::router(state, witness_viz::AllowedHosts::new(addr, &[]));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -137,7 +137,7 @@ async fn get_decision_truth_table_returns_decision_fields() {
     let inner: Value = serde_json::from_str(text).expect("inner json");
     assert_eq!(inner["id"], 1);
     assert_eq!(inner["source_file"], "src/fixture.rs");
-    assert_eq!(inner["status"], "partial_mcdc");
+    assert_eq!(inner["status"], "no_witness");
     let conditions = inner["conditions"].as_array().expect("conditions");
     assert_eq!(conditions.len(), 2);
 
@@ -179,7 +179,7 @@ async fn unknown_tool_returns_jsonrpc_error() {
 }
 
 #[tokio::test]
-async fn find_missing_witness_proved_returns_already_proved() {
+async fn find_missing_witness_names_no_rows_for_a_branch_taken_both_ways() {
     let (base, server, _tmp) = spawn().await;
     let client = reqwest::Client::builder().build().expect("client");
 
@@ -203,12 +203,11 @@ async fn find_missing_witness_proved_returns_already_proved() {
     .await;
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let inner: Value = serde_json::from_str(text).expect("inner json");
-    assert_eq!(inner["status"], "proved");
+    assert_eq!(inner["status"], "gap");
+    assert_eq!(inner["reason"], "not_verified");
     let rationale = inner["rationale"].as_str().expect("rationale");
-    assert!(
-        rationale.contains("Already proved"),
-        "rationale should mention proved: {rationale}"
-    );
+    // It named two rows that "differ in the result" before. That result can be wrong.
+    assert_eq!(rationale, witness_viz::data::NOT_VERIFIED);
     assert!(inner["needed_row"].is_null());
     assert!(inner["paired_row_id"].is_null());
 
@@ -273,12 +272,15 @@ async fn list_uncovered_conditions_returns_array() {
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let inner: Value = serde_json::from_str(text).expect("inner json");
     let arr = inner.as_array().expect("array");
-    // Fixture has exactly one gap condition (decision 1, condition 1).
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["verdict"], "alpha");
-    assert_eq!(arr[0]["decision_id"], 1);
-    assert_eq!(arr[0]["condition_index"], 1);
-    assert_eq!(arr[0]["status"], "gap");
+    // Both conditions are a gap; only the second one lacks a row.
+    assert_eq!(arr.len(), 2);
+    for (index, reason) in [(0, json!("not_verified")), (1, Value::Null)] {
+        assert_eq!(arr[index]["verdict"], "alpha");
+        assert_eq!(arr[index]["decision_id"], 1);
+        assert_eq!(arr[index]["condition_index"], index);
+        assert_eq!(arr[index]["status"], "gap");
+        assert_eq!(arr[index]["reason"], reason);
+    }
 
     server.abort();
 }

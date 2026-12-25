@@ -171,35 +171,32 @@ pub fn render_overview(ctx: &RenderContext<'_>) -> RenderResult {
         );
         return RenderResult {
             title: "Overview".to_string(),
-            body,
+            body: body + "\n" + &not_readable_note(&data::not_readable(ctx.reports_dir)),
         };
     }
 
     let mut decisions_total: u64 = 0;
-    let mut decisions_full: u64 = 0;
-    let mut conditions_total: u64 = 0;
-    let mut conditions_proved: u64 = 0;
+    let mut not_verified: u64 = 0;
     let mut conditions_gap: u64 = 0;
     let mut conditions_dead: u64 = 0;
 
     for v in ctx.verdicts {
         let o = &v.report.overall;
         decisions_total = decisions_total.saturating_add(u64::from(o.decisions_total));
-        decisions_full = decisions_full.saturating_add(u64::from(o.decisions_full_mcdc));
-        conditions_total = conditions_total.saturating_add(u64::from(o.conditions_total));
-        conditions_proved = conditions_proved.saturating_add(u64::from(o.conditions_proved));
+        not_verified = not_verified.saturating_add(u64::from(v.report.conditions_not_verified()));
         conditions_gap = conditions_gap.saturating_add(u64::from(o.conditions_gap));
         conditions_dead = conditions_dead.saturating_add(u64::from(o.conditions_dead));
     }
 
     let mut body = String::new();
     body.push_str("<h1>Compliance overview</h1>\n");
+    body.push_str(&not_verified_note(not_verified));
+    body.push_str(&not_readable_note(&data::not_readable(ctx.reports_dir)));
 
     body.push_str(&render_cards(&[
         ("Decisions", decisions_total),
-        ("Full MC/DC", decisions_full),
-        ("Conditions proved", conditions_proved),
         ("Gap", conditions_gap),
+        ("Not verified (part of gap)", not_verified),
         ("Dead", conditions_dead),
     ]));
 
@@ -209,11 +206,11 @@ pub fn render_overview(ctx: &RenderContext<'_>) -> RenderResult {
         "verdict",
         "branches",
         "decisions",
-        "full MC/DC",
-        "coverage",
-        "proved",
+        "conditions",
         "gap",
+        "not verified (part of gap)",
         "dead",
+        "made by",
     ] {
         let _ = write!(body, "<th>{}</th>", escape(h));
     }
@@ -224,36 +221,47 @@ pub fn render_overview(ctx: &RenderContext<'_>) -> RenderResult {
         let o = &v.report.overall;
         let branches = data::branch_count(ctx.reports_dir, v);
         total_branches = total_branches.saturating_add(u64::from(branches));
-        let bar = render_coverage_bar(o.conditions_proved, o.conditions_gap, o.conditions_dead);
+        let nv = v.report.conditions_not_verified();
+        let bar = render_coverage_bar(nv, o.conditions_gap, o.conditions_dead);
         let _ = write!(
             body,
-            r#"<tr><td><a href="{href}"><code>{name}</code></a></td><td>{branches}</td><td>{dt}</td><td>{df}/{dt}</td><td>{bar}</td><td class="proved">{cp}</td><td class="gap">{cg}</td><td class="dead">{cd}</td></tr>"#,
+            r#"<tr><td><a href="{href}"><code>{name}</code></a></td><td>{branches}</td><td>{dt}</td><td>{bar}</td><td class="gap">{cg}</td><td>{nv}</td><td class="dead">{cd}</td><td>{made_by}</td></tr>"#,
             href = escape(&ctx.link_to_verdict(&v.name)),
             name = escape(&v.name),
             branches = branches,
             dt = o.decisions_total,
-            df = o.decisions_full_mcdc,
             bar = bar,
-            cp = o.conditions_proved,
+            made_by = made_by(&v.report),
             cg = o.conditions_gap,
             cd = o.conditions_dead,
         );
         body.push('\n');
     }
 
+    // REQ-079 — the total must not look better than its parts.
+    let not_measured = ctx
+        .verdicts
+        .iter()
+        .filter(|v| v.report.overall.decisions_total == 0)
+        .count();
+    let empty = match not_measured {
+        0 => String::new(),
+        n => format!(" (nothing measured for {n} of {})", ctx.verdicts.len()),
+    };
+
     let total_bar = render_coverage_bar(
-        u32_or_max(conditions_proved),
+        u32_or_max(not_verified),
         u32_or_max(conditions_gap),
         u32_or_max(conditions_dead),
     );
     let _ = write!(
         body,
-        r#"<tr class="total-row"><td>TOTAL</td><td>{tb}</td><td>{dt}</td><td>{df}/{dt}</td><td>{bar}</td><td>{cp}</td><td>{cg}</td><td>{cd}</td></tr>"#,
+        r#"<tr class="total-row"><td>TOTAL{empty}</td><td>{tb}</td><td>{dt}</td><td>{bar}</td><td>{cg}</td><td>{nv}</td><td>{cd}</td><td></td></tr>"#,
+        empty = empty,
         tb = total_branches,
         dt = decisions_total,
-        df = decisions_full,
         bar = total_bar,
-        cp = conditions_proved,
+        nv = not_verified,
         cg = conditions_gap,
         cd = conditions_dead,
     );
@@ -265,6 +273,36 @@ pub fn render_overview(ctx: &RenderContext<'_>) -> RenderResult {
     }
 }
 
+/// What witness can say, above every result with a condition that isn't verified.
+fn not_verified_note(conditions: u64) -> String {
+    match conditions {
+        0 => String::new(),
+        _ => format!("<p><strong>{}</strong></p>\n", escape(data::NOT_VERIFIED)),
+    }
+}
+
+/// Up to v0.46.4 such reports were left out without a word.
+fn not_readable_note(names: &[String]) -> String {
+    let (what, verb) = match names.len() {
+        0 => return String::new(),
+        1 => ("1 report".to_string(), "isn't"),
+        n => (format!("{n} reports"), "aren't"),
+    };
+    format!(
+        "<p><strong>{what} can't be read and {verb} shown: {}</strong></p>\n",
+        escape(&names.join(", "))
+    )
+}
+
+/// So that nobody thinks the file was changed.
+fn made_by(report: &data::McdcReport) -> String {
+    let version = escape(&report.witness_version);
+    match report.not_verified {
+        Some(_) => format!("report made by v{version}; not verified"),
+        None => format!("report made by v{version}"),
+    }
+}
+
 /// Render the verdict drill-down (single-verdict scoreboard plus
 /// per-decision table linking into the decision page). Returns
 /// `body` HTML; the caller wraps it in [`crate::layout::page`].
@@ -273,18 +311,20 @@ pub fn render_verdict(ctx: &RenderContext<'_>, bundle: &VerdictBundle) -> Render
     let mut body = String::new();
     let _ = write!(
         body,
-        "<h1>Verdict <code>{}</code></h1>\n<p class=\"muted\">module: {} — schema: {}</p>\n",
+        "<h1>Verdict <code>{}</code></h1>\n<p class=\"muted\">module: {} — schema: {} — {}</p>\n",
         escape(&bundle.name),
         escape(&bundle.report.module),
         escape(&bundle.report.schema),
+        made_by(&bundle.report),
     );
+    let not_verified = u64::from(bundle.report.conditions_not_verified());
+    body.push_str(&not_verified_note(not_verified));
 
     body.push_str(&render_cards(&[
         ("Decisions", u64::from(o.decisions_total)),
-        ("Full MC/DC", u64::from(o.decisions_full_mcdc)),
         ("Conditions", u64::from(o.conditions_total)),
-        ("Proved", u64::from(o.conditions_proved)),
         ("Gap", u64::from(o.conditions_gap)),
+        ("Not verified (part of gap)", not_verified),
         ("Dead", u64::from(o.conditions_dead)),
     ]));
 
@@ -355,7 +395,7 @@ pub fn render_decision(
     body.push_str("<h2>Truth table</h2>\n");
     body.push_str(&render_truth_table(decision));
 
-    body.push_str("<h2>Independent-effect pairs</h2>\n");
+    body.push_str("<h2>Pairs of rows per branch</h2>\n");
     // v0.27 — provenance loaded once per decision page from the
     // verdict's manifest.json (same I/O-via-ctx.reports_dir pattern
     // as branch_count). Empty map ⇒ pages render exactly as pre-v0.27.
@@ -400,7 +440,7 @@ pub fn render_gap(
         body,
         "<p>Status: <span class=\"status status-{cls}\">{up}</span></p>",
         cls = escape(&condition.status),
-        up = escape(&condition.status.to_ascii_uppercase()),
+        up = escape(&condition.label().to_ascii_uppercase()),
     );
 
     if let Some(snippet) = render_source_snippet_for(ctx, &bundle.name, decision) {
@@ -409,21 +449,17 @@ pub fn render_gap(
     }
 
     match condition.status.as_str() {
-        "proved" => {
+        _ if condition.not_verified() => {
             body.push_str("<div class=\"box\">\n");
-            if let Some(pair) = condition.pair {
-                let interp = condition.interpretation.as_deref().unwrap_or("");
-                let _ = writeln!(
-                    body,
-                    "<p>Already proved by rows <code>{a}</code> and <code>{b}</code> ({interp}). No action needed.</p>",
-                    a = pair.first().copied().unwrap_or(0),
-                    b = pair.get(1).copied().unwrap_or(0),
-                    interp = escape(interp),
-                );
-            } else {
-                body.push_str("<p>Already proved. No action needed.</p>\n");
-            }
+            let _ = writeln!(body, "<p>{}</p>", escape(data::NOT_VERIFIED));
             body.push_str("</div>\n");
+        }
+        "gap" if decision.no_result_for(condition) => {
+            let _ = writeln!(
+                body,
+                "<div class=\"box\"><p>{}</p></div>",
+                escape(data::NO_ADVICE)
+            );
         }
         "dead" => {
             body.push_str("<div class=\"box\">\n");
@@ -627,24 +663,19 @@ pub fn render_source_page(
     }
 }
 
-fn render_coverage_bar(proved: u32, gap: u32, dead: u32) -> String {
-    let total = proved.saturating_add(gap).saturating_add(dead);
+/// `gap` includes `not_verified`.
+fn render_coverage_bar(not_verified: u32, gap: u32, dead: u32) -> String {
+    let total = gap.saturating_add(dead);
     if total == 0 {
         return String::from(r#"<div class="cov-bar empty"></div>"#);
     }
-    let p_pct = (u64::from(proved).saturating_mul(100)) / u64::from(total);
-    let g_pct = (u64::from(gap).saturating_mul(100)) / u64::from(total);
-    let d_pct = 100u64.saturating_sub(p_pct).saturating_sub(g_pct);
+    let part = |n: u32| u64::from(n).saturating_mul(100) / u64::from(total);
+    let (nv, dp) = (part(not_verified), part(dead));
+    let gp = 100u64.saturating_sub(nv).saturating_sub(dp);
     format!(
-        r#"<div class="cov-bar" title="proved {proved} / gap {gap} / dead {dead}">
-<span class="seg-proved" style="width:{pp}%"></span><span class="seg-gap" style="width:{gp}%"></span><span class="seg-dead" style="width:{dp}%"></span>
-</div>"#,
-        proved = proved,
-        gap = gap,
-        dead = dead,
-        pp = p_pct,
-        gp = g_pct,
-        dp = d_pct,
+        r#"<div class="cov-bar" title="gap {gap}, of these not verified {not_verified} / dead {dead}">
+<span class="seg-unverified" style="width:{nv}%"></span><span class="seg-gap" style="width:{gp}%"></span><span class="seg-dead" style="width:{dp}%"></span>
+</div>"#
     )
 }
 
@@ -675,7 +706,11 @@ fn render_cards(items: &[(&str, u64)]) -> String {
 }
 
 fn render_truth_table(decision: &DecisionReport) -> String {
-    let mut out = String::from("<table class=\"truth-table\">\n<thead><tr><th>row</th>");
+    let mut out = String::new();
+    if let Some(note) = &decision.outcome_note {
+        let _ = writeln!(out, "<p class=\"muted\">Outcome: {}.</p>", escape(note));
+    }
+    out.push_str("<table class=\"truth-table\">\n<thead><tr><th>row</th>");
     for c in &decision.conditions {
         let _ = write!(
             out,
@@ -689,7 +724,7 @@ fn render_truth_table(decision: &DecisionReport) -> String {
     let gap_indices: std::collections::BTreeSet<u32> = decision
         .conditions
         .iter()
-        .filter(|c| c.status == "gap")
+        .filter(|c| c.status == "gap" && !c.not_verified())
         .map(|c| c.index)
         .collect();
 
@@ -709,10 +744,10 @@ fn render_truth_table(decision: &DecisionReport) -> String {
                 None => out.push_str("<td class=\"dontcare\">*</td>"),
             }
         }
-        let outcome = if row.outcome {
-            "<td class=\"t\">T</td>"
-        } else {
-            "<td class=\"f\">F</td>"
+        let outcome = match row.outcome {
+            Some(true) => "<td class=\"t\">T</td>",
+            Some(false) => "<td class=\"f\">F</td>",
+            None => "<td class=\"dontcare\">?</td>",
         };
         out.push_str(outcome);
         out.push_str("</tr>\n");
@@ -741,7 +776,7 @@ fn render_conditions(
     // inlined (the br_table case: N arms of a `match` all in one
     // function), hoist the provenance to a single summary line instead
     // of repeating "parse_primitive · br_table_target" N times. The
-    // per-condition status (proved/gap/dead) still renders per row —
+    // per-condition status (gap/not verified/dead) still renders per row —
     // only the repeated provenance is collapsed.
     let group_summary = common_provenance_summary(decision, provenance);
 
@@ -756,7 +791,7 @@ fn render_conditions(
             "<li class=\"cond-{status}\">",
             status = escape(&c.status)
         );
-        let status_upper = c.status.to_ascii_uppercase();
+        let status_upper = c.label().to_ascii_uppercase();
         let _ = write!(
             out,
             "<code>c{idx}</code> (branch <code>{br}</code>): <strong class=\"{cls}\">{up}</strong>",
@@ -765,23 +800,11 @@ fn render_conditions(
             cls = escape(&c.status),
             up = escape(&status_upper),
         );
-        if let Some(pair) = c.pair {
-            let interp = c.interpretation.as_deref().unwrap_or("");
-            let _ = write!(
-                out,
-                " — pair rows <code>{a}</code>, <code>{b}</code> <span class=\"muted\">({interp})</span>",
-                a = pair.first().copied().unwrap_or(0),
-                b = pair.get(1).copied().unwrap_or(0),
-                interp = escape(interp),
-            );
-        }
-        if c.status != "proved" {
-            let _ = write!(
-                out,
-                r#" <a class="gap-link" href="{href}">view gap →</a>"#,
-                href = escape(&ctx.link_to_gap(verdict_name, decision.id, c.index)),
-            );
-        }
+        let _ = write!(
+            out,
+            r#" <a class="gap-link" href="{href}">view gap →</a>"#,
+            href = escape(&ctx.link_to_gap(verdict_name, decision.id, c.index)),
+        );
         // v0.27 — per-condition provenance (DEC-035): which function
         // the branch lives in, its kind (br_if vs br_table arm), and
         // the inline call chain when one exists. v0.29 — suppressed
@@ -895,7 +918,7 @@ fn render_gap_tutorial(
     decision: &DecisionReport,
     condition: &ConditionReport,
 ) {
-    // Find any existing row that has this condition evaluated — that
+    // Find any existing row that has this condition evaluated and a result — that
     // gives us a starting point. The "needed row" is the same row with
     // this condition's value flipped. The other conditions stay as the
     // existing row had them; if a condition was unevaluated (short-
@@ -905,7 +928,7 @@ fn render_gap_tutorial(
     let baseline = decision
         .truth_table
         .iter()
-        .find(|r| r.evaluated.contains_key(&key));
+        .find(|r| r.evaluated.contains_key(&key) && r.outcome.is_some());
 
     body.push_str("<h2>What you need</h2>\n");
     body.push_str("<div class=\"box\">\n");
@@ -916,12 +939,15 @@ fn render_gap_tutorial(
             let needed = !current;
             let _ = writeln!(
                 body,
-                "<p>To prove condition <code>c{ci}</code> independently affects the decision, you need a row where <code>c{ci} = {needed}</code> and the outcome differs from row <code>{rid}</code> (where <code>c{ci} = {current}</code>).</p>",
+                "<p>As far as witness can tell, a row is missing for the branch of <code>c{ci}</code>. You need a row where <code>c{ci} = {needed}</code> and the outcome differs from row <code>{rid}</code> (where <code>c{ci} = {current}</code>).</p>",
                 ci = condition.index,
                 needed = if needed { "T" } else { "F" },
                 current = if current { "T" } else { "F" },
                 rid = row.row_id,
             );
+            if let Some(note) = &decision.outcome_note {
+                let _ = writeln!(body, "<p class=\"muted\">Outcome: {}.</p>", escape(note));
+            }
 
             body.push_str("<p>Required condition vector:</p>\n<pre>");
             for c in &decision.conditions {
@@ -962,5 +988,5 @@ fn render_gap_tutorial(
     );
     body.push_str("</pre>\n");
 
-    body.push_str("<p class=\"muted\">After adding the test, re-run: <code>witness instrument && witness run --invoke run_row_NEW && witness report</code>. The condition should flip from <code>gap</code> to <code>proved</code>.</p>\n");
+    body.push_str("<p class=\"muted\">After adding the test, re-run: <code>witness instrument && witness run --invoke run_row_NEW && witness report</code>. The condition stays a gap, but its reason can then be <code>not verified</code>.</p>\n");
 }

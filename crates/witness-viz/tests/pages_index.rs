@@ -2,14 +2,13 @@
 
 use witness_viz::pages_index::{VersionRow, load_site_versions, render_pages_index};
 
-fn row(version: &str, decisions: u64, full: u64, proved: u64, gap: u64) -> VersionRow {
+fn row(version: &str, decisions: u64, gap: u64, not_verified: u64) -> VersionRow {
     VersionRow {
         version: version.to_string(),
         verdicts: 13,
         decisions,
-        decisions_full_mcdc: full,
-        conditions_proved: proved,
         conditions_gap: gap,
+        conditions_not_verified: not_verified,
         conditions_dead: 0,
         source_files: 9,
     }
@@ -19,8 +18,8 @@ fn row(version: &str, decisions: u64, full: u64, proved: u64, gap: u64) -> Versi
 fn renders_table_newest_first_with_deltas() {
     // Caller passes newest-first (as load_site_versions returns).
     let rows = vec![
-        row("v0.25.0", 176, 142, 600, 80),
-        row("v0.24.0", 176, 140, 595, 85),
+        row("v0.25.0", 176, 80, 60),
+        row("v0.24.0", 176, 85, 55),
     ];
     let out = render_pages_index(&rows);
     let b = &out.body;
@@ -34,11 +33,8 @@ fn renders_table_newest_first_with_deltas() {
     let p24 = b.find("v0.24.0").expect("v0.24 present");
     assert!(p25 < p24, "newest must come first");
 
-    // v0.25 full-MC/DC 142 vs v0.24 140 → +2 delta annotation on the
-    // newest row.
-    assert!(b.contains("142 <span class=\"muted\">(+2)</span>"), "full-mcdc +2: {b}");
-    // proved 600 vs 595 → +5.
-    assert!(b.contains("600 <span class=\"muted\">(+5)</span>"), "proved +5: {b}");
+    // not verified 60 vs 55 → +5 delta annotation on the newest row.
+    assert!(b.contains("60 <span class=\"muted\">(+5)</span>"), "not verified +5: {b}");
     // gap 80 vs 85 → -5.
     assert!(b.contains("80 <span class=\"muted\">(-5)</span>"), "gap -5: {b}");
 
@@ -83,7 +79,7 @@ fn load_scans_versioned_dirs_and_skips_others() {
     // Newest first.
     assert_eq!(rows[0].version, "v0.25.0");
     assert_eq!(rows[1].version, "v0.24.0");
-    assert_eq!(rows[0].decisions_full_mcdc, 142);
+    assert_eq!((rows[0].conditions_gap, rows[0].conditions_not_verified), (680, 600));
 
     // Render is non-empty and links both.
     let out = render_pages_index(&rows);
@@ -105,6 +101,6 @@ fn pre_v026_summary_without_aggregates_loads_as_zero() {
     let rows = load_site_versions(tmp.path()).expect("load");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].decisions, 176);
-    assert_eq!(rows[0].decisions_full_mcdc, 0, "missing field defaults to 0");
-    assert_eq!(rows[0].conditions_proved, 0);
+    assert_eq!(rows[0].conditions_gap, 0, "missing field defaults to 0");
+    assert_eq!(rows[0].conditions_not_verified, 0);
 }

@@ -143,6 +143,18 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "nothing_measured": {
+          "description": "v0.46.5 (REQ-079): present only when the report says nothing about the tests: no branches or decisions in the module, or none of them recorded in this run; says why.",
+          "type": "string"
+        },
+        "incomplete": {
+          "description": "v0.46.5 (REQ-079): present only when part of the run is missing; says what.",
+          "type": "string"
+        },
+        "not_measured": {
+          "description": "v0.46.5: present only when some functions have branches that are not counted here, or decisions without an MC/DC result; says which and why.",
+          "type": "string"
+        },
         "schema_version": { "type": "string" },
         "witness_version": { "type": "string" },
         "module": {

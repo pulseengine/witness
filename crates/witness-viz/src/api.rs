@@ -17,6 +17,8 @@ pub struct VerdictSummary {
     pub conditions_total: u32,
     pub conditions_proved: u32,
     pub conditions_gap: u32,
+    /// Part of `conditions_gap`.
+    pub conditions_not_verified: u32,
     pub conditions_dead: u32,
     pub status: String,
 }
@@ -34,6 +36,7 @@ pub async fn summary(State(state): State<AppState>) -> Response {
     let mut conditions_proved: u64 = 0;
     let mut conditions_gap: u64 = 0;
     let mut conditions_dead: u64 = 0;
+    let mut not_verified: u64 = 0;
     let mut total_branches: u64 = 0;
 
     for v in &verdicts {
@@ -44,6 +47,7 @@ pub async fn summary(State(state): State<AppState>) -> Response {
         conditions_proved = conditions_proved.saturating_add(u64::from(o.conditions_proved));
         conditions_gap = conditions_gap.saturating_add(u64::from(o.conditions_gap));
         conditions_dead = conditions_dead.saturating_add(u64::from(o.conditions_dead));
+        not_verified = not_verified.saturating_add(u64::from(v.report.conditions_not_verified()));
         total_branches =
             total_branches.saturating_add(u64::from(data::branch_count(state.reports_dir(), v)));
     }
@@ -56,6 +60,8 @@ pub async fn summary(State(state): State<AppState>) -> Response {
         "conditions_total": conditions_total,
         "conditions_proved": conditions_proved,
         "conditions_gap": conditions_gap,
+        "conditions_not_verified": not_verified,
+        "not_readable": data::not_readable(state.reports_dir()),
         "conditions_dead": conditions_dead,
     }))
     .into_response()
@@ -71,13 +77,6 @@ pub async fn verdicts(State(state): State<AppState>) -> Response {
     let mut out = Vec::with_capacity(verdicts.len());
     for v in &verdicts {
         let o = &v.report.overall;
-        let status = if o.decisions_total > 0 && o.decisions_total == o.decisions_full_mcdc {
-            "full_mcdc"
-        } else if o.decisions_full_mcdc > 0 {
-            "partial_mcdc"
-        } else {
-            "no_mcdc"
-        };
         out.push(VerdictSummary {
             name: v.name.clone(),
             branches: data::branch_count(state.reports_dir(), v),
@@ -86,8 +85,9 @@ pub async fn verdicts(State(state): State<AppState>) -> Response {
             conditions_total: o.conditions_total,
             conditions_proved: o.conditions_proved,
             conditions_gap: o.conditions_gap,
+            conditions_not_verified: v.report.conditions_not_verified(),
             conditions_dead: o.conditions_dead,
-            status: status.to_string(),
+            status: "no_mcdc".to_string(),
         });
     }
     Json(out).into_response()

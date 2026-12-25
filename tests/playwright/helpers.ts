@@ -50,6 +50,7 @@ export interface SummaryPayload {
   conditions_total: number;
   conditions_proved: number;
   conditions_gap: number;
+  conditions_not_verified: number;
   conditions_dead: number;
 }
 
@@ -62,6 +63,7 @@ export interface VerdictListEntry {
   conditions_total: number;
   conditions_proved: number;
   conditions_gap: number;
+  conditions_not_verified: number;
   conditions_dead: number;
   status: string;
 }

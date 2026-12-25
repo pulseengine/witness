@@ -186,7 +186,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "find_missing_witness",
-                "description": "Suggest the truth-table row needed to prove MC/DC for a specific condition. Returns the inferred row vector, the existing row that pairs with it, and a tutorial-style rationale.",
+                "description": "Suggest the truth-table row that is missing for a specific condition's branch. Returns the inferred row vector, the existing row that pairs with it, and a tutorial-style rationale.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -199,7 +199,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "list_uncovered_conditions",
-                "description": "List every condition whose status is not 'proved' (i.e. gap or dead). Optional verdict filter.",
+                "description": "List every condition: each is a gap or dead. With the reason `not_verified` the tests took its branch both ways, but witness can't tell whether every condition in the source was shown. Optional verdict filter.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -274,19 +274,27 @@ fn tool_find_missing_witness(state: &AppState, args: &Value) -> Result<Value, Mc
 
     let status = condition.status.as_str();
 
-    if status == "proved" {
-        let rationale = match condition.pair {
-            Some([a, b]) => format!("Already proved by rows {a} and {b}."),
-            None => "Already proved.".to_string(),
-        };
+    if condition.not_verified() {
         return Ok(json!({
             "decision_id": decision_id,
             "condition_index": condition_index,
             "status": status,
+            "reason": data::NOT_VERIFIED_REASON,
             "needed_row": Value::Null,
             "paired_row_id": Value::Null,
-            "rationale": rationale,
-            "interpretation": condition.interpretation.clone().unwrap_or_else(|| "unique-cause".to_string()),
+            "rationale": data::NOT_VERIFIED,
+        }));
+    }
+
+    if status == "gap" && decision.no_result_for(condition) {
+        return Ok(json!({
+            "decision_id": decision_id,
+            "condition_index": condition_index,
+            "status": status,
+            "reason": condition.reason,
+            "needed_row": Value::Null,
+            "paired_row_id": Value::Null,
+            "rationale": data::NO_ADVICE,
         }));
     }
 
@@ -294,7 +302,8 @@ fn tool_find_missing_witness(state: &AppState, args: &Value) -> Result<Value, Mc
     // existing one. We pick any existing row whose target-condition value
     // is opposite to "all-but-target true". Concretely: if any row has
     // condition_index = true, the needed_row flips it to false (and
-    // copies the rest); otherwise we flip false -> true.
+    // copies the rest); otherwise we flip false -> true. A row with a known result comes first:
+    // "the outcome must change" says nothing for the others.
     let condition_keys = condition_keys_in_order(&decision.conditions);
     let target_key = condition_index.to_string();
 
@@ -302,7 +311,9 @@ fn tool_find_missing_witness(state: &AppState, args: &Value) -> Result<Value, Mc
     let mut paired_row_id: Option<u32> = None;
     let rationale: String;
 
-    if let Some(base_row) = decision.truth_table.first() {
+    let known = |r: &&TruthRow| r.outcome.is_some() && r.evaluated.contains_key(&target_key);
+    let base_row = decision.truth_table.iter().find(known);
+    if let Some(base_row) = base_row.or_else(|| decision.truth_table.first()) {
         let base_target = base_row.evaluated.get(&target_key).copied();
         let flipped_target = base_target.map(|v| !v);
         for (i, key) in condition_keys.iter().enumerate() {
@@ -321,25 +332,18 @@ fn tool_find_missing_witness(state: &AppState, args: &Value) -> Result<Value, Mc
         let base_repr = format_row(base_row, &condition_keys);
         let needed_repr = format_needed_row(&needed_row);
         rationale = format!(
-            "To prove condition {condition_index}, pair existing row {row} ({base_repr}) with a new row {needed_repr} that flips condition {condition_index} while holding the others fixed; the decision outcome must change.",
+            "For the branch of condition {condition_index}, pair existing row {row} ({base_repr}) with a new row {needed_repr} that flips condition {condition_index} while holding the others fixed; the decision outcome must change.{note}",
             row = base_row.row_id,
+            note = decision
+                .outcome_note
+                .as_ref()
+                .map_or_else(String::new, |n| format!(" Outcome: {n}.")),
         );
     } else {
         rationale = format!(
             "Decision has no recorded truth-table rows; cannot infer a witness for condition {condition_index} without an executed baseline."
         );
     }
-
-    let interpretation = if status == "dead" {
-        Value::Null
-    } else {
-        Value::String(
-            condition
-                .interpretation
-                .clone()
-                .unwrap_or_else(|| "unique-cause".to_string()),
-        )
-    };
 
     Ok(json!({
         "decision_id": decision_id,
@@ -348,7 +352,6 @@ fn tool_find_missing_witness(state: &AppState, args: &Value) -> Result<Value, Mc
         "needed_row": needed_row,
         "paired_row_id": paired_row_id,
         "rationale": rationale,
-        "interpretation": interpretation,
     }))
 }
 
@@ -369,17 +372,16 @@ fn tool_list_uncovered_conditions(state: &AppState, args: &Value) -> Result<Valu
     for v in &verdicts {
         for d in &v.report.decisions {
             for c in &d.conditions {
-                if c.status != "proved" {
-                    out.push(json!({
-                        "verdict": v.name,
-                        "decision_id": d.id,
-                        "source_file": d.source_file,
-                        "source_line": d.source_line,
-                        "condition_index": c.index,
-                        "branch_id": c.branch_id,
-                        "status": c.status,
-                    }));
-                }
+                out.push(json!({
+                    "verdict": v.name,
+                    "decision_id": d.id,
+                    "source_file": d.source_file,
+                    "source_line": d.source_line,
+                    "condition_index": c.index,
+                    "branch_id": c.branch_id,
+                    "status": c.status,
+                    "reason": c.reason,
+                }));
             }
         }
     }
@@ -410,7 +412,11 @@ fn format_row(row: &TruthRow, keys: &[String]) -> String {
     format!(
         "[{}]→{}",
         cells.join(","),
-        if row.outcome { "T" } else { "F" }
+        match row.outcome {
+            Some(true) => "T",
+            Some(false) => "F",
+            None => "?",
+        }
     )
 }
 

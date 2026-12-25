@@ -12,13 +12,13 @@ test.describe("dashboard /", () => {
     const cards = page.locator(".cards .card");
     await expect(cards).not.toHaveCount(0);
 
-    // Decisions, Full MC/DC, Conditions proved are the first three cards.
+    // Decisions, Gap, Not verified are the first three cards.
     const labels = await cards.locator(".label").allTextContents();
     expect(labels).toEqual(
-      expect.arrayContaining(["Decisions", "Full MC/DC", "Conditions proved"]),
+      expect.arrayContaining(["Decisions", "Gap", "Not verified (part of gap)"]),
     );
 
-    for (const label of ["Decisions", "Full MC/DC", "Conditions proved"]) {
+    for (const label of ["Decisions", "Gap", "Not verified (part of gap)"]) {
       const card = cards.filter({ has: page.locator(`.label:text-is("${label}")`) });
       const numText = (await card.locator(".num").textContent()) ?? "0";
       const num = Number(numText.trim());
@@ -26,22 +26,22 @@ test.describe("dashboard /", () => {
     }
   });
 
-  test("verdict table has at least one row with non-empty proved cell", async ({ page }) => {
+  test("verdict table has at least one row with non-empty gap cell", async ({ page }) => {
     await page.goto("/");
     const dataRows = page.locator("table tbody tr").filter({ hasNot: page.locator(".total-row") });
     const count = await dataRows.count();
     expect(count).toBeGreaterThan(0);
 
-    const provedCells = page.locator("table tbody tr td.proved");
-    const provedCount = await provedCells.count();
-    expect(provedCount).toBeGreaterThan(0);
+    const gapCells = page.locator("table tbody tr td.gap");
+    const gapCount = await gapCells.count();
+    expect(gapCount).toBeGreaterThan(0);
 
     let nonEmpty = 0;
-    for (let i = 0; i < provedCount; i++) {
-      const txt = (await provedCells.nth(i).textContent())?.trim() ?? "";
+    for (let i = 0; i < gapCount; i++) {
+      const txt = (await gapCells.nth(i).textContent())?.trim() ?? "";
       if (txt.length > 0 && txt !== "0") nonEmpty++;
     }
-    expect(nonEmpty, "at least one verdict has proved > 0").toBeGreaterThan(0);
+    expect(nonEmpty, "at least one verdict has gap > 0").toBeGreaterThan(0);
   });
 
   test("each verdict row links to /verdict/{name}", async ({ page }) => {

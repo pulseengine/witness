@@ -49,6 +49,7 @@ pub fn sign_predicate_file(
     secret_key_path: &Path,
     output: &Path,
     key_id: Option<&str>,
+    allow_empty: bool,
 ) -> Result<()> {
     let statement_bytes = std::fs::read(predicate_path).map_err(Error::Io)?;
     let statement: Statement =
@@ -56,6 +57,10 @@ pub fn sign_predicate_file(
             path: predicate_path.to_path_buf(),
             source,
         })?;
+
+    // REQ-079 — a signature on a result that says nothing would vouch for it.
+    crate::measured::check_statement(&statement, allow_empty)
+        .map_err(|problem| Error::Runtime(anyhow::anyhow!("not signed: {problem}")))?;
 
     let secret_key_bytes = std::fs::read(secret_key_path).map_err(Error::Io)?;
     let envelope_bytes = sign_statement(&statement, &secret_key_bytes, key_id)?;
@@ -132,6 +137,9 @@ mod tests {
         // predicate kinds (v0.10.0). Build the typed body and serialise.
         let predicate = CoveragePredicate {
             coverage: Report {
+                incomplete: None,
+                not_measured: None,
+                nothing_measured: None,
                 schema_version: "2".to_string(),
                 witness_version: "0.5.0".to_string(),
                 module: "x.wasm".to_string(),
@@ -257,8 +265,8 @@ mod tests {
 
         // Truth tables survived sign + verify intact.
         let predicate: McdcPredicate = recovered.mcdc_predicate().unwrap();
-        assert_eq!(predicate.report.overall.decisions_full_mcdc, 1);
-        assert_eq!(predicate.report.overall.conditions_proved, 3);
+        assert_eq!(predicate.report.overall.decisions_full_mcdc, 0);
+        assert_eq!(predicate.report.overall.conditions_gap, 3);
         assert_eq!(predicate.report.decisions[0].truth_table.len(), 4);
 
         // Content hash still matches the canonical-JSON serialisation

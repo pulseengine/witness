@@ -11,22 +11,25 @@ section 7 only.
 
 ## 1. The 60-second pitch
 
-`witness` is a coverage tool. You give it a WebAssembly module; it
-runs the module, watches every Boolean branch the runtime takes, and
-emits a per-decision **truth table** plus a verdict for each
-condition: was its independent effect on the decision *proved* by
-the rows you ran?
+witness shows which branches of your module the tests took, measured on an
+instrumented copy. It can't tell whether every condition in the source was
+shown. That has to be measured in the compiler, before it merges conditions.
 
-What's different from `gcov` / Clang `-fprofile-instr-generate`:
-witness measures **post-compiler** Wasm. The compiler has already
-short-circuited your `&&`s, fused `% 400 == 0` into a `br_if` chain
-with `% 4 == 0`, and inlined helpers. Witness reports coverage of
-*what runs*, not what you typed. DO-178C accepted the same shape of
-argument for post-preprocessor C in 1992 (section 7).
+You give `witness` a WebAssembly module. It adds counters to a copy, runs your
+tests on that copy, and writes a **truth table** for each decision: which
+branches every test took, and the result, if witness knows it. Every branch that
+was reached is a gap, and the report suggests a row if one seems to be missing.
+The result is often derived from the branches and can be wrong.
+
+It measures the module after the compiler is done. The compiler may have merged
+conditions, removed some, or turned a decision into arithmetic without a branch.
+The module doesn't show that, so no result of witness says "every condition was
+shown". Up to v0.46.4 it did say so ("proved", "full MC/DC"), and that could be
+wrong ([#358](https://github.com/pulseengine/witness/issues/358)).
 
 A run produces three artefacts: a JSON report, an LCOV file for
-codecov, and a sigstore-compatible DSSE envelope. The envelope is
-what you hand to a regulator or a release pipeline.
+codecov, and a sigstore-compatible DSSE envelope. The signature shows
+that the report wasn't changed, not that it is complete.
 
 ## 2. Vocabulary
 
@@ -36,30 +39,28 @@ field looks like jargon.
 
 | Term | Plain-English definition | Example | Landed |
 |------|-------------------------|---------|--------|
-| **decision** | A complete Boolean expression the program evaluates to one outcome — typically the controlling expression of an `if`, `while`, or `match` arm guard. | `(year % 4 == 0 && year % 100 != 0) \|\| year % 400 == 0` is one decision with three conditions. | v0.6.0 |
-| **condition** | One Boolean operand inside a decision. Counted per surviving operand *after rustc optimisation* — that may be fewer than the source has. | In the leap-year predicate the report shows two conditions; rustc fuses the `% 400 == 0` check into the same `br_if` chain. | v0.6.0 |
+| **decision** | A complete Boolean expression the program evaluates to one outcome — typically the controlling expression of an `if`, `while`, or `match` arm guard. In a report, branches of one function that are at most 10 source lines apart count as **one** decision, so two short `if` below each other can be one. | `(year % 4 == 0 && year % 100 != 0) \|\| year % 400 == 0` is one decision with three conditions. | v0.6.0 |
+| **condition** | One Boolean operand inside a decision. Counted per surviving operand *after rustc optimisation* — that may be fewer than the source has. | In the leap-year predicate the report shows two conditions; the `% 400 == 0` check gets no branch of its own, so witness does not measure it. | v0.6.0 |
 | **branch** | A single Wasm `br_if` (or `if/else` arm, or `br_table` arm) the instrumenter inserted a counter at. One branch entry per surviving short-circuit jump. Numbered globally in the manifest as `branch 0`, `branch 1`, … | A two-condition `&&` chain compiles to two `br_if`s → two branches. | v0.1.0 |
 | **row / truth table** | One execution of the decision recorded as a `(condition values, outcome)` tuple. The truth table is the union of rows seen across the run. Row ids start at 0. | `row 0: {c0=F} -> F` — one execution that short-circuited at the first condition. | v0.6.0 (schema), v0.6.1 (real captures) |
-| **outcome** | The Boolean value the whole decision evaluated to on that row. `T`, `F`, or `?` (decision started but the function returned mid-chain). | `row 1: {c0=T, c1=T} -> T`. | v0.6.0 |
-| **interpretation** | How a condition's independent effect was proved. One of `unique-cause`, `masking`, `unique-cause-plus-masking`, or `br-table-arm`. See dedicated rows below. | `c0 (branch 0): proved via rows 0+1 (masking)`. | v0.6.0 |
-| **unique-cause MC/DC** | The strict variant: both rows of the proving pair fully evaluated *every* condition (no short-circuits). Easiest case to read; rare in real code because Rust short-circuits. | Two rows where neither short-circuited — both reached `c0` and `c1`. | v0.6.0 |
-| **masking MC/DC** | The DO-178C-accepted variant: the proving pair may have short-circuited *other* conditions, as long as the target condition's independent effect on the outcome is logically isolable. This is what witness reports for almost every Rust decision. | `c0` proved via row 0 (`{c0=F} -> F`, short-circuited) + row 1 (`{c0=T, c1=T} -> T`, fully evaluated). | v0.6.0 |
-| **unique-cause-plus-masking** | Mixed pair: one row fully evaluated, the other short-circuited. Sits between the two above. | A run where one row hits all conditions and its pair short-circuits c1. | v0.6.0 |
-| **br-table-arm interpretation** | Special case: the decision is a Wasm `br_table` (jump table) where each "condition" is an arm. Independent-effect doesn't apply; witness reports per-arm hit/miss instead. | `match` over an integer compiles to `br_table` → arms tracked, not Boolean MC/DC. | v0.9.7 |
+| **outcome** | The result of the decision on that row: `T`, `F`, or `?` (not known). witness mostly derives it from the branches, and then it **can be wrong** for `&&` and `\|\|`, because the compiler turns comparisons round. The report says so above the table; in JSON v3 it's the field `outcome_note`. | `row 1: {c0=T, c1=T} -> T`. | v0.6.0 |
+| **interpretation** | Gone since v0.46.5. Up to v0.46.4 it said how a condition was "proved": `unique-cause` (both rows evaluated every condition), `masking` (a row skipped another condition) or `br-table-arm` (the arm was taken). | Only in older reports. | v0.6.0 to v0.46.4 |
+| **`br_table` arm** | The decision is a Wasm `br_table` (jump table), and each "condition" is an arm. witness counts whether the arm was taken: `gap` with the reason `not_verified` if it was, `dead` if not. | `match` over an integer compiles to `br_table`. | v0.9.7 |
 | **short-circuit** | Rust's `&&` and `\|\|` stop evaluating after the outcome is determined. The remaining conditions never run. Witness records this as a `*` (don't-care) in the row's evaluated map — the row only carries values for conditions that actually executed. | `false && expensive()` — `expensive()` never runs; only `c0=F` is recorded. | v0.6.0 |
 | **don't-care (`*`)** | A condition that did not execute on this row, displayed as `*` or simply omitted from the row's `evaluated` map. NOT "we don't know" — "the runtime never reached it." | `row 0: {c0=F} -> F` — c1 short-circuited, no `*` printed because the table only lists evaluated cells. | v0.6.0 |
-| **proved** | Status: this condition has a witness pair under masking MC/DC. | `c0 (branch 0): proved via rows 0+1 (masking)`. | v0.6.0 |
-| **gap** | Status: condition was evaluated in at least one row, but no proving pair exists yet. The reporter prints a closure recommendation: a row vector that would close the gap. | `c1 (branch 1): GAP — try a row {c0=T, c1=T} (outcome must differ from row 4)`. | v0.6.0 |
+| **proved** | Status in reports up to v0.46.4. It could be wrong (#358). witness no longer writes it; read it as a gap. The field `conditions_proved` stays and is always 0. | Only in older reports. | v0.6.0 to v0.46.4 |
+| **not verified** | Reason for a gap (`not_verified`): your tests took this branch both ways, as far as witness can tell with different results, but it can't tell whether every condition in the source was shown. For a `br_table` arm: they took it. | `c0 (branch 0): GAP, not verified`. | v0.46.5 |
+| **gap** | Status: the condition was evaluated, but nothing shows that it decided the result. Either a row seems to be missing, and the report suggests one, or the reason is `not_verified`. | `c1 (branch 1): GAP — try a row {c0=T, c1=T} (outcome must differ from row 4)`. | v0.6.0 |
 | **dead** | Status: condition was never evaluated in any row. Either the runtime never reached it, or it's permanently short-circuited by upstream conditions in the rows you ran. | `c2 (branch 11): DEAD — never evaluated in any row`. | v0.6.0 |
 | **chain_kind** | Wasm-level classification of a decision's `br_if` chain. `And` = every br_if branches on FALSE (the standard `&&` lowering); `Or` = every br_if branches on TRUE (the `\|\|` lowering); `Mixed` = both patterns; `Unknown` = couldn't classify. The runner uses this to derive per-row outcomes from condition values. | A four-condition `&&` chain → `chain_kind: And`. | v0.8.0 |
 | **BrTableTarget / BrTableDefault** | Branch kinds for `br_table` (Wasm jump tables, used by `match` on integers). `BrTableTarget` covers one arm of the table; `BrTableDefault` covers the fall-through. Per-arm counters live separately from `BrIf` counters. | `match x { 0 => …, 1 => …, _ => … }` → 2 `BrTableTarget` + 1 `BrTableDefault`. | v0.9.7 |
 | **trace_health.ambiguous_rows** | Header field on every report. `true` means the trace parser engaged — i.e. real rows were captured from the trace memory and reconciled into a truth table. **Not** "the rows are ambiguous." Misnamed; v0.10.0 will rename to `trace_parser_active`. | `"trace_health": {"ambiguous_rows": true, "rows": 5, ...}` is the success state. | v0.6.0 (field), v0.10.0 (rename pending) |
-| **trace_health.overflow** | True if the per-row counter saturated (a condition fired more than 255 times between row markers). For the verdict suite this means a degenerate test; for real loops, bump `WITNESS_TRACE_PAGES`. | `"overflow": false` on every clean run. | v0.6.0 |
+| **trace_health.overflow** | True if the trace memory was full, so records are missing. `witness run` then exits with 1, and every report starts with `INCOMPLETE`, exits with 1 and counts no decision as full. Instrument again with a higher `WITNESS_TRACE_PAGES`. Up to v0.46.4 no real run set it: the instrumented program aborted instead. | `"overflow": false` on a complete run. | v0.6.0, set since v0.46.5 |
 | **WITNESS_TRACE_PAGES** | Env var honoured at `witness instrument` time. Each Wasm page is 64 KiB; default 16 = 1 MiB of trace memory. Bump for fuzz harnesses. | `WITNESS_TRACE_PAGES=64 witness instrument …` | v0.9.8 |
 | **DSSE envelope** | Dead Simple Signing Envelope — sigstore-format JSON wrapping a signed payload. Witness emits one envelope per run; payload is the in-toto Statement. | `envelope.json`. Verifies under `cosign verify-blob` from v0.10.0 onward. | v0.6.4 |
 | **in-toto Statement** | The unsigned JSON inside the DSSE envelope. Standard supply-chain provenance shape: a `subject` (the wasm file's sha256), a `predicateType` (the schema URL), a `predicate` body. | `predicate type: https://pulseengine.eu/witness-coverage/v1`. | v0.6.3 (unsigned), v0.6.4 (signed) |
 | **predicateType `witness-coverage/v1`** | The branch-coverage Statement: total branches, covered branches, per-function tallies, uncovered list. Suitable for codecov-style consumers. Truth table is **not** signed — only the branch summary is. | The default `witness predicate` output through v0.9.x. | v0.6.4 |
-| **predicateType `witness-mcdc/v1`** | The MC/DC Statement: carries the full per-decision truth table, condition pairs with interpretation, and a sha256 of the canonical JSON. Signs what a regulator actually needs. v0.10.0 adds the kind via `witness predicate --kind mcdc`. | Pending v0.10.0; the schema URL is referenced today, the predicate body is not yet emitted. | v0.10.0 (planned) |
+| **predicateType `witness-mcdc/v1`** | The Statement with the truth tables: every decision with its rows, and a sha256 of the canonical JSON. `/v2` and `/v3` add fields. | `witness predicate --kind mcdc`. | v0.10.0 |
 | **ambiguous_rows** | See trace_health.ambiguous_rows above. Same field, two callsites. Rename to `trace_parser_active` is in v0.10.0 scope. | (see above) | v0.6.0 |
 | **interpretation_polarity** | New v0.10.0 report-header field. Documents whether condition values are "wasm-level early-exit-fired" (today's behaviour) or "source-level Boolean value" (the post-v0.10 default if normalisation lands). Lets a downstream consumer detect the inversion. | `"interpretation_polarity": "wasm-early-exit"`. | v0.10.0 (planned) |
 
@@ -81,119 +82,74 @@ pub extern "C" fn is_leap(year: i32) -> i32 {
 ```
 
 Source has three conditions: `year % 4 == 0`, `year % 100 != 0`,
-and `year % 400 == 0`. Rustc fuses the third into the same `br_if`
-chain as the first two during optimisation, so the compiled module
-has two surviving conditions. Witness reports two — that's expected
-and called out at the top of `lib.rs`.
+and `year % 400 == 0`. The third gets no branch of its own in the
+compiled module, so witness reports two conditions and does not measure
+the third.
 
 The scaffolded `run.sh` invokes five years:
 
 | Year | Source-level evaluation | What rustc-compiled wasm sees |
 |------|-------------------------|--------------------------------|
 | 2001 | `2001 % 4 == 0` is **F** → short-circuits at the first `&&` arm; whole decision is F | one branch fires: c0 (the early-exit) |
-| 2004 | `2004 % 4 == 0` is T; `2004 % 100 != 0` is T; outcome T (the `\|\|` doesn't need to look at `% 400`) | two branches fire: c0 didn't early-exit; c1 didn't early-exit; outcome T |
-| 2100 | `2100 % 4 == 0` is T; `2100 % 100 != 0` is **F** → short-circuits the `&&`; checks `% 400 == 0` → F → outcome F | two branches recorded; c1 path short-circuited; rustc fused the `% 400` check into the chain |
-| 2000 | T, F, T → outcome T | same chain, fused `% 400` carries the row to T |
-| 1900 | T, F, F → outcome F | confirms the c1=F path with the same outcome as 2100 but distinct row id |
+| 2004 | `2004 % 4 == 0` is T; `2004 % 100 != 0` is T; outcome T (the `\|\|` doesn't need to look at `% 400`) | c0 doesn't fire (no early exit); c1 fires and jumps to "leap year"; outcome T |
+| 2100 | `2100 % 4 == 0` is T; `2100 % 100 != 0` is **F** → short-circuits the `&&`; checks `% 400 == 0` → F → outcome F | neither c0 nor c1 fires; the `% 400` check has no branch, it is the function's return value; outcome F |
+| 2000 | T, F, T → outcome T | neither c0 nor c1 fires; the `% 400` check gives T |
+| 1900 | T, F, F → outcome F | the same as 2100, in a row of its own |
 
-Runtime output (text-format `report --format mcdc`):
+Output of `witness report --format mcdc` with v0.46.5:
 
 ```
-module: instrumented.wasm
-decisions: 1/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead
+NOT VERIFIED: witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions.
+module: i.wasm
+decisions: 0/1 full MC/DC; conditions: 0 proved, 2 gap, 0 dead
+not verified: 2 of the conditions counted as gap
 
-decision #0 lib.rs:30: FullMcdc
+decision #0 src/lib.rs:33: NoWitness
+  NOTE: 1 trailing operand(s) of this decision produce its value and have no branch, so witness never observes them (reason: unobserved_tail_conditions). Row outcomes come from the real return value, never inferred from conditions; they can be wrong for a small array or struct.
   truth table:
-    row 0: {c0=F}        -> F     (year=2001)
-    row 1: {c0=T, c1=T}  -> T     (year=2004)
-    row 2: {c0=T, c1=F}  -> F     (year=2100)
-    row 3: {c0=T, c1=F}  -> T     (year=2000, % 400 fused with c0&&c1)
-    row 4: {c0=T, c1=F}  -> F     (year=1900)
+    row 0: {c0=T} -> F
+    row 1: {c0=F, c1=T} -> T
+    row 2: {c0=F, c1=F} -> F
+    row 3: {c0=F, c1=F} -> T
+    row 4: {c0=F, c1=F} -> F
   conditions:
-    c0 (branch 0): proved via rows 0+1 (masking)
-    c1 (branch 1): proved via rows 1+2 (unique-cause)
+    c0 (branch 0): GAP, not verified
+    c1 (branch 1): GAP, not verified
 ```
 
-Sentence by sentence, what every line means:
+What the lines mean:
 
-**`decisions: 1/1 full MC/DC`** — there is one reconstructed
-decision in this module; it has full masking MC/DC; the report
-ratios are *decisions reaching the criterion / decisions total*.
+**`NOT VERIFIED`** stands at the top whenever a condition has that reason.
 
-**`conditions: 2 proved, 0 gap, 0 dead`** — both surviving
-conditions have a proving pair; nothing missing; nothing unreached.
+**`conditions: 0 proved, 2 gap, 0 dead`**: nothing is ever proved. Both
+conditions count as a gap. The next line says for how many of them your tests
+took the branch both ways.
 
-**`decision #0 lib.rs:30: FullMcdc`** — `lib.rs:30` is the source
-line DWARF attributes the chain to (where the `(year % 4 == 0`
-opens). `FullMcdc` is the decision's status — alternatives are
-`Partial`, `NoWitness` (decision reached but no proving pair could
-form), `Unreached` (zero rows). `FullMcdc` covers the conditions witness
-*observes*. When the decision's value is returned or stored rather than
-branched on, the last operand of a short-circuit chain gets no `br_if`, so
-witness does not observe it, and `FullMcdc` can be reported with that source
-condition unmeasured. In the same decisions, witness can also record a
-row's outcome differently from the decision's actual value, and mark a
-condition `proved` by a pair whose decision outcome did not change
-([#352](https://github.com/pulseengine/witness/issues/352)). With v0.9.11's typed-args form this
-line attribution is stable across edits; pre-v0.9.11 fixtures using
-`core::hint::black_box` attributed to `hint.rs:491` instead.
+**The note about the last operand**: here witness noticed that `% 400 == 0` has
+no branch. It doesn't always notice (#358).
 
-**`row 0: {c0=F} -> F (year=2001)`** — year 2001 ran. The first
-condition `% 4 == 0` evaluated to false. Rust's `&&` short-circuits
-on F, so the chain exited without evaluating the second condition.
-`c1` is absent from the evaluated map (a don't-care). Decision
-outcome: F.
+**`row 0: {c0=T} -> F`** is year 2001. `c0=T` means that the branch was taken,
+not that `year % 4 == 0` was true: the branch leaves the decision when the
+condition is false. Section 4 explains that. `c1` is missing because it was
+never evaluated.
 
-But pause on this row's `c0=F`. Read polarity carefully: at the
-**source level** the condition `year % 4 == 0` was indeed false on
-year=2001. At the **wasm level** the `br_if` for that condition
-fires on FALSE (it's the `&&`-chain early-exit). So `c0=F` here
-happens to align with both interpretations because rustc compiles
-`&&` as "branch when condition is FALSE; if you didn't branch, keep
-going." Section 4 walks through where the two readings *diverge*.
+**`row 1: {c0=F, c1=T} -> T`** is year 2004: divisible by 4, not by 100.
 
-**`row 1: {c0=T, c1=T} -> T (year=2004)`** — both surviving
-conditions evaluated. c0=T means `% 4 == 0` was true. c1=T means
-`% 100 != 0` was true. Outcome T. No short-circuit on this row.
+**`row 2` and `row 3`** are the years 2100 and 2000. Both have
+`{c0=F, c1=F}`, but one result is F and the other T. The third condition,
+which has no column, made the difference.
 
-**`row 2: {c0=T, c1=F} -> F (year=2100)`** — c0=T, c1=F (`% 100`
-test failed: 2100 % 100 == 0). Source-level the `&&` short-circuits
-and the `||` looks at `% 400 == 0`; rustc fused that third check
-into the same chain so it isn't a separate branch in the manifest.
-Outcome F (2100 isn't a leap year).
+**`row 4`** is year 1900, the same as 2100.
 
-**`row 3: {c0=T, c1=F} -> T (year=2000, % 400 fused with c0&&c1)`**
-— same evaluated map as row 2, but outcome T. This is the load-
-bearing row: the *outcome* differs from row 2 even though the two
-recorded conditions agree. The reason is the fused third condition:
-the wasm chain checks `% 400 == 0` after `% 100 != 0` fails. For
-2000, `% 400 == 0` is true → outcome T. For 2100, false → outcome
-F. The third condition isn't a separate column in the truth table,
-but its effect is visible as an outcome flip across rows 2 and 3.
+**`c0 (branch 0): GAP, not verified`**: your tests took this branch both ways.
+It still isn't proof: witness can't tell which conditions of the source it
+doesn't see.
 
-**`row 4: {c0=T, c1=F} -> F (year=1900)`** — confirms row 2's
-shape with a different year. 1900 % 4 == 0 (T), 1900 % 100 == 0 so
-`!= 0` is F, 1900 % 400 != 0 so the fused third arm is F → outcome
-F. Identical evaluated map to rows 2 and 3; same outcome as row 2.
-
-**`c0 (branch 0): proved via rows 0+1 (masking)`** — independent
-effect of c0 (the `% 4 == 0` check) is proved by row 0 (`{c0=F}
--> F`) paired with row 1 (`{c0=T, c1=T} -> T`). c0 changes; outcome
-changes. Other conditions either don't-care (row 0 never reached
-c1) or held constant in c1's pair. Interpretation: `masking` —
-because row 0 short-circuited, not every condition was evaluated in
-both rows of the pair. The DO-178C masking variant accepts this.
-
-**`c1 (branch 1): proved via rows 1+2 (unique-cause)`** —
-independent effect of c1 (the `% 100 != 0` check) is proved by
-row 1 (`{c0=T, c1=T} -> T`) paired with row 2 (`{c0=T, c1=F} ->
-F`). c0 held constant at T in both; c1 flipped; outcome flipped.
-Interpretation: `unique-cause` — both rows fully evaluated both
-conditions, so the strict variant applies.
-
-That is one truth table, end to end. Row 3 doesn't show up in
-either pair: it isn't needed for the proof, but it's evidence that
-the fused third arm produced a distinct outcome from row 2.
+Here the results come from the return value of the function. For most decisions
+witness derives them from the branches instead, and the report then says
+"truth table (result as witness derived it from the branches; it can be wrong)". The
+compiler often turns a comparison round, for example `b > 5` into `b <= 5`, and
+witness doesn't notice.
 
 ## 4. The polarity inversion, named explicitly
 
@@ -235,27 +191,23 @@ to what a fresh reader assumes.
 
 The two are exact inverses, condition by condition.
 
-**Why the leap-year fixture's truth table looks "right".** The
-example in section 3 shows `row 1: {c0=T, c1=T} -> T (year=2004)`
-and that *does* match source semantics for 2004 — both source
-conditions are true, outcome is true. That's because the fixture's
-canonical rows happen to be ones where the wasm-level br_if fires
-align with source truths in a way that makes the inversion
-invisible. For an arbitrary `&&`-chain run with a F-then-T row,
-the inversion shows up.
+**The same in the leap-year example.** Section 3 shows
+`row 1: {c0=F, c1=T} -> T` for the year 2004. In the source both
+conditions are true: 2004 is divisible by 4 and not by 100. `c0=F` means
+that the first branch, which leaves the decision for years not divisible
+by 4, was not taken. `c1=T` means that the second one was taken: it jumps
+to "leap year". So one column is inverted and the other isn't. The letters
+alone don't tell you which.
 
 **Why witness records the wasm value, not the source value.** Two
 reasons. First, witness measures what runs — and what runs is the
 `br_if`. Second, MC/DC's independent-effect criterion cares about
 *changes* in condition values, not absolute polarity: if you flip
 every column in every row, the proving pairs are still proving
-pairs. The math is invariant under inversion. So the verdict
-("c0 proved via rows 0+1 masking") is correct regardless of
-polarity.
+pairs. So polarity doesn't change which rows form a pair.
 
-**Why a reviewer should still read this section.** The verdict
-doesn't lie, but the truth table cells do — to anyone assuming
-source polarity. v0.10.0 ships the explainer (this page) plus a
+**Why a reviewer should still read this section.** The truth table
+cells mislead anyone assuming source polarity. v0.10.0 ships the explainer (this page) plus a
 new report-header field, `interpretation_polarity:
 "wasm-early-exit"`, so a downstream consumer can detect the
 inversion and either show source-equivalent values or present the
@@ -263,8 +215,7 @@ table with a polarity note. (v0.10.0 proposal item 4. Behind a
 `--wasm-polarity` flag for backward compat.)
 
 Until that field lands, treat the truth-table column header as
-"the br_if fired" rather than "the source condition was true," and
-the proofs in the conditions block as the load-bearing artefact.
+"the br_if fired" rather than "the source condition was true".
 
 ## 5. The MC/DC criterion, in plain language
 
@@ -282,9 +233,9 @@ table such that
    short-circuited and provably masked), and
 3. the outcome differs between row A and row B.
 
-Such a row pair is a **witness** for c's independent effect. A
-condition with at least one witness pair is *proved*. A decision
-is *FullMcdc* when every condition is proved.
+witness doesn't report such pairs. The criterion asks for a pair for every
+condition of the *decision in the source*, and witness doesn't know how many
+there were. It can also be wrong about the outcome of a row.
 
 Worked example, two conditions, four rows.
 
@@ -308,18 +259,16 @@ report inverts them per section 4.)
   doesn't qualify (b isn't held constant — it's missing in one
   row). Under **masking MC/DC** the pair *does* qualify, because
   the short-circuit in row 0 logically masks b's effect. DO-178C
-  accepts masking. Witness reports `interpretation: masking`.
+  accepts masking.
 
 **Pair for b:** row 1 vs row 2.
 - b flips: T → F.
 - Outcome flips: T → F.
 - a is held at T in both rows. Strict — both rows fully evaluated
-  both conditions. Witness reports `interpretation: unique-cause`.
+  both conditions.
 
-That's the criterion proved on a four-row run with one condition
-in masking interpretation and one in unique-cause. Replace `a, b`
-with `year % 4 == 0, year % 100 != 0` and you have section 3's
-leap-year analysis exactly.
+If you know that the decision has only these two conditions, that is MC/DC.
+witness can't know it. The leap-year decision in section 3 has a third one.
 
 What the criterion **does not** require:
 
@@ -331,61 +280,23 @@ What the criterion **does not** require:
   the function compute the right answer?"). You still need
   property tests / requirement-driven tests on top.
 
-## 6. The signed evidence chain
+## 6. What is signed
 
-Two subsections — what v0.9.x signs today, what v0.10.0 will sign.
+`witness predicate` builds an in-toto Statement, `witness attest` signs it as a
+DSSE envelope, and `witness verify` checks it against the public key.
 
-### What v0.9.x signs today (predicateType `witness-coverage/v1`)
+- `--kind coverage` (default, `witness-coverage/v1`): total and covered
+  branches, the counts per function, and the branches never taken.
+- `--kind mcdc` (`witness-mcdc/v1`, `/v2` or `/v3`): the truth tables and the
+  status of every condition, with a sha256 over the canonical JSON.
+  `witness verify --check-content` compares the two.
 
-`witness predicate` builds an in-toto Statement with predicateType
-`https://pulseengine.eu/witness-coverage/v1`. The body is a
-**branch-coverage summary**:
+The signature shows that nobody changed the statement. It doesn't make a gap
+smaller: a signed report has the same limits as an unsigned one. Envelopes from
+older versions stay valid, and so do their "proved" results, which can be wrong.
+`witness attest` refuses to sign a predicate that still claims them.
 
-- `total_branches` — count of `BranchEntry` in the manifest.
-- `covered_branches` — count of branches with hits ≥ 1.
-- `per_function` — branches and covered tallies per function.
-- `uncovered` — list of branch ids never hit.
-
-`witness attest` wraps this Statement in a DSSE envelope (sigstore-
-compatible JSON) and signs it with your release key. `witness
-verify` checks the envelope against the public key and reports the
-predicateType to the user.
-
-What's **not** signed in v0.9.x:
-
-- The truth table (rows, evaluated maps, outcomes).
-- The condition-level interpretation (`masking` / `unique-cause` /
-  `unique-cause-plus-masking`).
-- The proving-pair row ids.
-- The `original_module` sha256 (the field exists but is `null`).
-
-The MC/DC content lives in `report.json` next to the envelope,
-unsigned. A regulator who wants the truth table signed has to
-either re-sign `report.json` themselves or wait for v0.10.0.
-
-### What v0.10.0 ships (predicateType `witness-mcdc/v1`)
-
-v0.10.0 adds `witness predicate --kind mcdc`. The Statement's
-predicateType becomes `https://pulseengine.eu/witness-mcdc/v1`,
-and `predicate.mcdc` carries:
-
-- The full per-decision truth table (every row, every evaluated
-  map, every outcome).
-- The condition pairs with `interpretation`.
-- A canonical-JSON sha256 of the truth-table block, so consumers
-  can detect tampering even if they don't re-parse the rows.
-- The `interpretation_polarity` field from section 4.
-
-`witness verify --check-content` validates that the inline truth
-table matches the signed sha256. `original_module.sha256` is
-populated on every predicate (today's `null` is fixed).
-
-`witness-coverage/v1` still ships for branch-only consumers
-(codecov, JaCoCo-style). Both predicate types share the same DSSE
-+ in-toto envelope shape; only the body differs.
-
-JSON Schemas for both predicate types ship at `docs/schemas/` and
-are mirrored at the URLs the reports cite (v0.10.0 proposal item 5).
+The JSON Schemas are in `docs/schemas/`.
 
 ## 7. Where this comes from — DO-178C and post-preprocessor C
 
@@ -405,28 +316,14 @@ compiles. Coverage of the macro-expanded text is meaningful;
 coverage of the un-expanded text is a fiction. The community
 litigated this and converged.
 
-**Witness's analogous claim.** Modern Rust compiles to Wasm via
-LLVM. By the time the runtime executes anything, rustc has
-short-circuited `&&`s, fused `% 400 == 0` into the same `br_if`
-chain, inlined helpers, and chosen between `i32.eqz; br_if` (and-
-chain) and `local.get; br_if` (or-chain). Coverage of the
-**post-rustc Wasm** is what runs; coverage of the un-optimised
-source is a fiction. This is the same argument DO-178B accepted
-for post-preprocessor C, transposed to a different toolchain.
-
-The leap-year fixture's "source has 3 conditions; report has 2"
-divergence is the DO-178C precedent in miniature: the third
-condition got fused, and the reportable artefact is the fused
-chain, not the source spelling. A reviewer trained on DO-178C C
-analysis recognises the shape.
-
-That's the whole positioning argument. Witness is not "MC/DC for
-Rust"; it's "MC/DC at the Wasm level, qualified the way
-DO-178C qualified post-preprocessor C analysis in 1992." Section
-2's vocabulary, section 3's worked walkthrough, section 4's
-polarity note, and section 5's criterion are the operational
-content; this section is the standards lineage that makes the
-operational content admissible.
+**Why witness doesn't inherit it.** The preprocessor keeps the conditions of a
+decision. A compiler doesn't have to: it can merge `x == 77 || c > 5` into one
+comparison, or compute the whole decision without a branch. Then the module has
+fewer conditions than the source, and nothing in it says so. That is why witness
+reports branches of the module, and why MC/DC of the source has to be measured
+in the compiler, before it merges conditions. For Rust,
+[rustc's MC/DC work](https://github.com/rust-lang/rust/issues/124144) is the
+place to look.
 
 ---
 

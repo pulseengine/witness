@@ -4,6 +4,11 @@
 work" entries are based on toolchain-emission claims and not
 yet end-to-end probed.
 
+> witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions.
+>
+> "Decisions" in the tables below are groups of branches in the module, not
+> decisions in the source, and none of these numbers is an MC/DC result.
+
 ## Positioning vs the OSS MC/DC landscape
 
 The open-source MC/DC space is not empty. Existing tools:

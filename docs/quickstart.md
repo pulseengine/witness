@@ -74,22 +74,24 @@ For your own crates either:
 - Set `[profile.release] opt-level = 1` in your `Cargo.toml`
   before building with `--release`.
 
+With every `opt-level` the last operand of a decision like `a && b && c` can be
+without a branch. witness doesn't measure it then, and doesn't always notice
+(#358).
+
 If `witness instrument` reports zero branches on a non-trivial
 program, **the profile stripped them.** It's not witness's fault;
 it's the optimiser doing what you asked.
 
 ## What is witness?
 
-`witness` is a CLI that instruments a WebAssembly module, runs it
-under embedded `wasmtime` (or a custom harness), and reconstructs
-**MC/DC-style branch coverage** from the recorded counter snapshot.
-Output: a per-decision truth table, a signed in-toto attestation,
-and an LCOV file for codecov.
+witness shows which branches of your module the tests took, measured on an
+instrumented copy. It can't tell whether every condition in the source was
+shown. That has to be measured in the compiler, before it merges conditions.
 
-If you do not know what MC/DC is: think "every condition in a
-compound boolean has been independently shown to flip the outcome."
-DO-178C signs off on it. `witness` reconstructs MC/DC from runtime
-counters without rebuilding your code under a coverage compiler.
+`witness` is a CLI. It instruments a WebAssembly module, runs it under embedded
+`wasmtime` (or your own harness), and writes a truth table for each decision, a
+statement you can sign, and an LCOV file for codecov. For each branch the report
+says which row is missing, if one is. It never says that a decision is complete.
 
 ## 1. Install
 
@@ -158,34 +160,35 @@ function and drives it from `run.sh` via `--invoke-with-args`
 parameter rather than `core::hint::black_box`, so DWARF line
 attribution lands on the predicate's source line.
 
-You should see:
+The report of v0.46.5:
 
 ```
-decisions: 1/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead
+NOT VERIFIED: witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions.
+module: i.wasm
+decisions: 0/1 full MC/DC; conditions: 0 proved, 2 gap, 0 dead
+not verified: 2 of the conditions counted as gap
 
-decision #0 lib.rs:30: FullMcdc
+decision #0 src/lib.rs:33: NoWitness
+  NOTE: 1 trailing operand(s) of this decision produce its value and have no branch, so witness never observes them (reason: unobserved_tail_conditions). Row outcomes come from the real return value, never inferred from conditions; they can be wrong for a small array or struct.
   truth table:
-    row 0: {c0=F}        -> F     (year=2001)
-    row 1: {c0=T, c1=T}  -> T     (year=2004)
-    row 2: {c0=T, c1=F}  -> F     (year=2100)
-    row 3: {c0=T, c1=F}  -> T     (year=2000, % 400 fused with c0&&c1)
-    row 4: {c0=T, c1=F}  -> F     (year=1900)
+    row 0: {c0=T} -> F
+    row 1: {c0=F, c1=T} -> T
+    row 2: {c0=F, c1=F} -> F
+    row 3: {c0=F, c1=F} -> T
+    row 4: {c0=F, c1=F} -> F
   conditions:
-    c0 (branch 0): proved via rows 0+1 (masking)
-    c1 (branch 1): proved via rows 1+2 (unique-cause)
-
-wrote run.json (...)
-Bundle written under verdict-evidence/. Browse with:
-  witness viz --reports-dir verdict-evidence
+    c0 (branch 0): GAP, not verified
+    c1 (branch 1): GAP, not verified
 ```
 
-One note on the output:
+Two notes on the output:
 
-- The leap-year decision has **three** boolean conditions in the
-  source, but witness reports **two**. `witness new --help` warns
-  about this: rustc fuses the third (`% 400 == 0`) into the same
-  `br_if` chain as the first two. That's expected — the truth table
-  is still complete.
+- The leap-year decision has **three** conditions in the source, but witness
+  shows **two**. The third (`% 400 == 0`) has no branch of its own.
+- Both conditions are a gap, "not verified": your tests took these two
+  branches both ways, but that is no proof about the source. See
+  [concepts](concepts.md), sections 3 and 4. `c0=T` means that the branch was
+  taken, not that `year % 4 == 0` was true.
 
 ## 3. Modify the code, re-run
 
@@ -251,12 +254,21 @@ hand: `mkdir -p evidence/<name>` then
 `witness report --input run.json --format mcdc-json > evidence/<name>/report.json`
 and `cp instrumented.wasm.witness.json evidence/<name>/manifest.json`.)
 
+The dashboard has no login. It listens only on this machine and answers
+only to `localhost`, `127.0.0.1` and `[::1]` with the port in use. With
+`--bind <address>`, everybody who can reach that address can read the
+reports, so do that only in a network you trust. Behind a proxy or a
+forwarded port, name the address you open:
+`--allow-host viewer.example` or `--allow-host localhost:8080`. With
+`--bind 0.0.0.0` or `--bind [::]`, the machine's own address needs
+`--allow-host` too.
+
 Open http://127.0.0.1:3037 to see the dashboard with per-verdict
 progress bars. Click a verdict for the decision list, click a
 decision for the truth-table widget, click `view gap` on any
-non-proved condition for the **gap drill-down view** — tutorial-
-style explanation of the row vector you'd need to close MC/DC for
-that condition, plus a copy-paste Rust `#[test]` stub.
+condition for the **gap view**: it explains which row is missing,
+with a Rust `#[test]` stub to copy, or says that the condition isn't
+verified.
 
 There's also a spec-compliant MCP endpoint at `/mcp` exposing three
 tools to agents: `get_decision_truth_table`, `find_missing_witness`,
@@ -318,14 +330,14 @@ snapshot to `$WITNESS_OUTPUT`. Two schema versions:
 ```json
 {
   "schema": "witness-harness-v1",
-  "counters": { "0": 7, "1": 0, "2": 12 }
+  "counters": { "0": 7, "1": 0, "2": 12 },
+  "aborted": []
 }
 ```
 
 Keys are the per-branch decimal IDs from the manifest's
 `branches[].id`. Values are u64 hit counts. v1 produces branch
-coverage; **MC/DC reconstruction degrades** because per-iteration
-condition values aren't shipped.
+counts but **no truth tables**, because the values per call aren't in it.
 
 ```js
 // harness.mjs — minimal v1 implementation
@@ -338,6 +350,8 @@ const wasi = new WASI({ version: "preview1" });
 const inst = await WebAssembly.instantiate(mod, {
   wasi_snapshot_preview1: wasi.wasiImport,
 });
+inst.exports.__witness_trace_reset?.();
+// A call that throws ends this script here, so every call below has returned.
 inst.exports.run_row_0(); /* ... drive your rows ... */
 const counters = {};
 for (const [name, val] of Object.entries(inst.exports)) {
@@ -346,11 +360,11 @@ for (const [name, val] of Object.entries(inst.exports)) {
   }
 }
 await fs.writeFile(process.env.WITNESS_OUTPUT, JSON.stringify({
-  schema: "witness-harness-v1", counters,
+  schema: "witness-harness-v1", counters, aborted: [],
 }));
 ```
 
-### v2 — full MC/DC capable (v0.9.5+)
+### v2: with truth tables (v0.9.5+)
 
 Same wire format extended with per-row snapshots carrying brvals,
 brcnts, and base64-encoded trace memory:
@@ -367,7 +381,8 @@ brcnts, and base64-encoded trace memory:
       "brcnts": { "0": 1 },
       "trace_b64": "AAAA..."
     }
-  ]
+  ],
+  "aborted": []
 }
 ```
 
@@ -375,7 +390,13 @@ The harness must call `__witness_trace_reset` and
 `__witness_row_reset` between rows so each entry carries isolated
 state. v2 produces truth tables identical to embedded mode.
 
-Backward compat: v1 harnesses keep working unchanged in v0.10.x.
+Both schemas need `"aborted"`: the names of the calls that did not return, or
+an empty list when every call returned. Without the field `witness run` exits
+with 1. A run with an aborted call is reported as `INCOMPLETE`, also with exit
+code 1.
+
+Backward compat: v1 harnesses are still accepted. Since v0.46.5 they need
+`"aborted"`, and they must call `__witness_trace_reset` before the first row.
 Schema dispatch picks the right path at parse time.
 
 ## 8. Rivet-evidence (requirement-to-test traceability)

@@ -7,12 +7,246 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.46.5] — unreleased
+
+**witness no longer calls a condition "proved" or a decision "full MC/DC".** In
+older versions both could be wrong (#358). What witness can't verify now counts
+as a gap, in every output. Five faults that led to wrong results are fixed too.
+Also a security update for wasmtime 51.0.2. Cut from `release/0.46`.
+
+witness shows which branches of your module the tests took, measured on an
+instrumented copy. It can't tell whether every condition in the source was
+shown. That has to be measured in the compiler, before it merges conditions.
+
+### What may change for you
+
+**A check that wants "full", "proved" or no gaps turns red, and rightly so.**
+Your tests didn't get worse. `witness report` itself still exits with 0 when
+there are gaps.
+
+| Where | Up to v0.46.4 | From v0.46.5 |
+|---|---|---|
+| JSON, `conditions[].status` | `proved`, `gap`, `dead` | `gap`, `dead` |
+| JSON, `decisions[].status` | `full_mcdc`, `partial`, `no_witness`, `unreached` | `no_witness`, `unreached` |
+| JSON, `overall.conditions_proved` and `decisions_full_mcdc` | a count | always 0 |
+| JSON, `overall.conditions_gap` | conditions that weren't `proved` | also every condition that isn't verified |
+| JSON, `conditions[].pair` and `interpretation` | on a `proved` condition | gone |
+| JSON v3, `conditions[].reason` | `outcome_unverified` or absent | also `not_verified`: the tests took the branch both ways, as far as witness can tell with different results, but it isn't proof. For an arm of a `br_table`: the tests took it |
+| JSON v3, `decisions[].outcome_note` | didn't exist | a sentence for people, if witness derived the results in `truth_table`: they can be wrong |
+| JSON v3, `decisions[].status_reason` | `unobserved_tail_conditions` or absent | also `not_verified` and `not_measured` |
+| JSON v3, `not_verified` at the top | didn't exist | a sentence for people, if a condition has that reason |
+| JSON, `br_table_audit.status` | `proved`, `partial`, `gap`, `not_applicable` | `gap`, `not_applicable` |
+| JSON, `br_table_audit.bits[].status` | `proved`, `gap`, `dead` | `gap`, `dead`; `pair` is gone |
+| Text, first lines | `decisions: 1/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead` | `NOT VERIFIED: ...`, then `decisions: 0/1 full MC/DC; conditions: 0 proved, 2 gap, 0 dead` |
+| Text, per condition | `proved via rows 0+1 (masking)` | `GAP, not verified` |
+| Text, above the rows | `truth table:` | `truth table (result as witness derived it from the branches; it can be wrong):`, if witness derived the results |
+
+- The schemas v1 and v2 allow no new fields, so they have neither `reason` nor
+  `outcome_note`. There you can't see which gaps only lack verification, nor
+  that a result was derived. Use v3, the default.
+- The compliance action counts "proved" from older reports as a gap.
+- Treat a value you don't know as an error.
+- To notice when tests are lost, you can count the conditions with the reason
+  `not_verified` in v3. It is only a hint: the number depends on derived
+  results, and those can be wrong.
+- `witness viz` shows reports of older versions with the same rule, and says
+  which version made them. It doesn't change the files.
+- `witness attest` refuses a predicate from an older version that says "proved"
+  or "full". Make it again with this version. Signed envelopes stay valid.
+- Three ready-made reports for your own checks are in
+  `crates/witness/tests/fixtures/not-verified/`, one per schema.
+
+### What can turn red after the update
+
+**If you keep instrumented modules or run records: instrument again, run
+again.** You did nothing wrong. Modules instrumented by v0.46.4 or older can
+record a condition wrongly, and running them with this version doesn't change
+that. So:
+
+- `witness run` exits with 1 when such a module recorded a decision, and on every
+  such component.
+- MC/DC reports and MC/DC predicates made from old run records exit with 1. The
+  exception for both: a harness that ships no trace.
+- Branch counts from old run records are not affected and stay usable.
+
+**If your module handles wasm exceptions**, some of its functions can be listed as
+`NOT MEASURED`, and their decisions get no MC/DC result. The exit code stays 0 as
+long as another decision was measured.
+
+These runs also exited with 0 before and now exit with 1:
+
+- **Runs that measured nothing.** `report`, `predicate`, `attest` and
+  `witness all` end with exit code 1: the MC/DC formats when no decision was
+  measured, the branch formats when the module has no branch. If that's
+  intended, add `--allow-empty`. First check whether the compiler turned your
+  decisions into arithmetic: rustc 1.99 and later do that with many short
+  decisions, and then there is no branch left to measure. `witness run` also
+  fails when the module has branches and no function was called; it has no such
+  option.
+- **Harness results without `aborted`.** `witness run --harness` refuses them.
+  If every call returned, add `"aborted": []` to the JSON. Otherwise name the
+  calls that didn't: `"aborted": ["step"]`. There is no option to turn this
+  off. Both schemas are affected; the README has the details.
+- **Runs in which something is missing**: the trace memory was full, or a call
+  did not return. The run record is still written, except when the built-in
+  runner itself hits the trap. Every report from `witness report` starts with
+  `INCOMPLETE`. `lcov` and `rivet-evidence`
+  write no file. For a full trace memory, instrument again with a higher
+  `WITNESS_TRACE_PAGES`.
+
+Scripts that read the text formats: with nothing to measure, the lines
+`branches reached: 0/0 (100.0%)`, `decisions: 0/0 full MC/DC` and
+`overall: 0/0 full MC/DC` are gone. The first line says
+`nothing was measured` instead.
+
+### Fixed
+
+- **A condition whose value isn't 0 or 1 was recorded wrongly.** wasm branches
+  on any integer, and compilers use that in ordinary code, for example for
+  `x & 0x100 != 0`. For values above 255 a condition could be missing from the
+  truth table or be recorded as false although it was true. The same happened
+  to a function's return value. Tests could be missing from the count, and a
+  condition, or a whole decision, could be shown as fully tested although it
+  wasn't. `witness run` gave no sign of it. Shown with v0.8.0, v0.9.5, v0.20.0,
+  v0.40.0, v0.45.0 and v0.46.4; not every version in between was run. For
+  results of these versions, instrument the module again and run it again.
+- **Branches beyond number 65,535 were recorded under the number of another
+  branch.** In a module with more than 65,536 branches, decisions that never
+  ran could be shown as `full_mcdc`. Such decisions now get no MC/DC result, and
+  `witness instrument` warns; their branches are still counted. Shown on a
+  constructed module with v0.7.4, v0.8.0, v0.9.5, v0.20.0, v0.40.0, v0.45.0 and
+  v0.46.4; not every version in between was run.
+- **An aborted call could pass for a complete one.** If a harness caught an
+  aborted call and carried on, for example because the trace memory was full,
+  the coverage after that point was missing and nobody was told. With a value
+  reported for that call, a decision could be shown as `full_mcdc` although it
+  wasn't. Shown with v0.9.5, v0.20.0, v0.40.0, v0.45.0 and v0.46.4.
+- **A decision could get the result of another calculation.** When witness had no
+  return value for a decision like `(a && b) || c`, it took the result of the
+  exported function that was called. That can be the value of something else,
+  and then a decision could be shown as `full_mcdc` although it wasn't. That
+  happened when the decision's function returned no 32-bit integer (shown with
+  v0.10.0, v0.20.0, v0.30.0, v0.36.0, v0.42.0, v0.45.0, v0.46.0 and v0.46.4) or
+  was left by an exception (shown with v0.42.0, v0.45.0, v0.46.0 and v0.46.4;
+  the older ones can't run such a module). A decision in a loop got a wrong
+  result in single rows in all of these versions. Not every version in between
+  was run. Such rows now have no result. Nor does a row whose function returned something other than 0 or 1, because that
+  isn't the value of a decision.
+  For decisions returned inside an `Option`, a `Result`, a tuple or a struct, some
+  or all rows that v0.46.4 had right now have no result.
+- **Branches inside `try` or `try_table` were left out without a word.** witness
+  doesn't measure them, nor `br_on_null` and similar instructions, and a decision
+  could be shown as `full_mcdc` without such a condition. Shown with v0.42.0,
+  v0.45.0, v0.46.0 and v0.46.4; not every version in between was run. Such
+  branches still aren't measured. But `witness instrument` and every report now
+  name the functions, and the decisions of these functions get no MC/DC result.
+- A component run (`--backend-wasmtime-component`) that trapped by itself was
+  taken for a complete one, so its branch count could be too low.
+- Up to v0.46.4 the dashboard left out reports it couldn't read, without a
+  message, among them every report with a decision whose result wasn't observed.
+  It now shows those, and names each file it can't read: on the page, in
+  `/api/v1/summary` and the export's `summary.json` (`not_readable`), and in the
+  comment for a pull request, which no longer calls such a report removed.
+
+### Limits that remain
+
+- A component run (`--backend-wasmtime-component`) should make one call only.
+  With two `--invoke`, the run ended with exit code 1 and "carried no coredump"
+  in both cases we ran, in v0.46.4 too. Use one run per call.
+- If the compiler removes only some of the decisions of a module, witness
+  doesn't notice. That is planned for v0.47.0.
+- The result of a decision in the truth table can be wrong. witness derives it
+  from the branches, and the compiler often turns a comparison round. For
+  `if a > 5 || b > 5` with the tests (0,0), (0,9) and (9,0) the report shows
+  T, F, T; right is F, T, T. The branches in the rows are right. Older versions
+  have the same fault. A repair is planned for v0.47.0.
+- `trace_health.rows` counts the calls made with `--invoke`, or the rows a
+  harness reported, not the rows of the truth tables. Count the entries in
+  `truth_table` instead. That was so in older versions too.
+- Branches of one function that are at most 10 source lines apart count as one
+  decision. Two short `if` or `while` below each other can be one decision in
+  the report. That was so in older versions too.
+- `witness viz` and its pull-request comment don't show that a run is
+  incomplete. Read the output of `witness report` for that.
+- `lcov` and `rivet-evidence` still write a file, without results, for a module
+  that has no branch.
+- The v3 JSON schema doesn't list the field `inline_chain`, which some reports
+  contain, so a strict validator rejects them. v0.46.4 has the same gap.
+- With rustc 1.100, two more of our example programs (`state_guard` and
+  `triangle`) have no decision left to measure, because the compiler turns it
+  into arithmetic.
+- A small array or struct returned in one word, like `[u8; 2]`: a number beside
+  the decision can be taken for its result, which is then wrong. The report
+  says so in the note above the rows. v0.46.4 has the same fault.
+- If a module catches wasm exceptions, witness can't recognise an aborted call by
+  itself; only the harness can name it.
+- A harness row without a trace gives an outcome only for decisions made of `&&`
+  alone or `||` alone, and no row for a decision that ran more than once.
+- witness believes the harness. If a harness writes `"aborted": []` although a
+  call was aborted, the report can still be wrong. Some of these cases are
+  noticed, most are not.
+
+### Why nothing is "proved" any more (#358)
+
+Up to v0.46.4 a decision could be `full_mcdc`, or a condition `proved`, when it
+wasn't. Don't use either result of an older version as evidence without checking
+it another way. We saw it when
+
+- the last operand had no branch of its own: a decision that is returned, stored
+  or passed on, like `a && b && check(c)`, and in builds with `opt-level = 0` a
+  plain `a && b && c`;
+- the compiler merged the last operands into one, like `x == 77 || c > 5`;
+- in `if a && b && c`, two rows with the same value of the decision counted as a
+  pair;
+- the arm of a jump table (`match`) was merely taken.
+
+This is not a complete list. The causes are still there: the module alone
+doesn't show how many conditions the source had, and a pair of rows can still be
+wrong for the same reasons. That is why this version calls all of it a gap.
+
+Plain branch counts from the built-in runner matched an independent count in our
+tests. With `--harness` they are only as good as the harness, and components
+weren't tested against that count.
+
+### Fixed in part
+
+- For some decisions whose result is stored or passed on, witness now notices
+  that their last operand isn't measured (#358): `*o = a || b || c`,
+  a struct field set that way, or such a value passed to a call in a function
+  without a result, when the last operand is a comparison and the build is
+  optimised. They now have `unobserved_tail_conditions = 1`, and their
+  rows carry no outcome.
+- The sample harnesses in the README and the quickstart call
+  `__witness_trace_reset` before the first row. Without that call the
+  instrumented module can abort in witness's own trace code, and a harness that
+  carries on reports branch counts that are too low. Harnesses of your own need
+  the same call.
+
+### Changed
+
+- README and `--help` now say that witness sets no time or memory limit for the
+  measured program, and that untrusted programs belong in a sandbox of your own.
+  No version so far has set such a limit.
+- An `if` whose body computes a comparison or a `select`, like
+  `if a && b { sink(c == 7) }`, can now lose the results of its rows, because
+  witness takes that value for a last operand.
+- README, `--help`, the docs and the package descriptions no longer promise
+  MC/DC of your source. They say what witness can and can't tell.
+
 ### Security
 
-- `wasmtime` and `wasmtime-wasi` 51.0.1 -> 51.0.2 (Cargo.toml range raised to
-  51.0.2, Cargo.lock), cranelift 0.138.1 -> 0.138.2, for RUSTSEC-2026-0691,
-  -0692 and -0693: a guest could abort the host, corrupt host memory or make
-  it panic. Same dependency change as #455 on main.
+- `witness viz`: stricter request checks. It answers only to `localhost`,
+  `127.0.0.1`, `[::1]` and the address given with `--bind`, with the port in
+  use. Behind a proxy or a forwarded port, name the address you open with the
+  new option `--allow-host`. With `--bind 0.0.0.0` or `[::]` the machine's own
+  address needs it too.
+- `wasmtime` and `wasmtime-wasi` 51.0.1 -> 51.0.2, cranelift 0.138.1 ->
+  0.138.2 (Cargo.toml and Cargo.lock), for RUSTSEC-2026-0691, -0692 and -0693.
+  v0.46.3 and v0.46.4 contain 51.0.1, which these advisories list. As far as we
+  can tell from the code, witness doesn't use what the three need: the Winch
+  compiler, a raised stack limit on async fibers, or a running program handed to
+  another thread. We read this and didn't test it. If you use wasmtime yourself:
+  51.0.2, or 52.0.1 or newer, not 52.0.0. Same dependency change as #455 on main.
 
 ## [0.46.4] — 2026-12-09
 

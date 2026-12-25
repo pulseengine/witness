@@ -1,6 +1,6 @@
 ---
-name: MC/DC reconstruction surprise
-about: The MC/DC report shows numbers (proved/gap/dead/full) that don't match what you expect from the source code.
+name: Truth table surprise
+about: The report shows rows or numbers (gap/dead) that don't match what you expect from the source code.
 title: "mcdc: <one-line description of the surprise>"
 labels: ["bug", "mcdc"]
 assignees: []

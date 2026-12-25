@@ -13,10 +13,10 @@ test.describe("gap drill-down /gap/{verdict}/{decision}/{condition}", () => {
     await expect(page.locator("pre.stub")).toContainText("closes_gap_d2_c2");
   });
 
-  test("proved condition shows already-proved early-out", async ({ page }) => {
+  test("condition with a pair of rows is not verified", async ({ page }) => {
     await page.goto("/gap/triangle/0/0");
-    await expect(page.locator(".status-proved")).toBeVisible();
-    await expect(page.locator("body")).toContainText("Already proved");
+    await expect(page.locator(".status-gap")).toBeVisible();
+    await expect(page.locator("body")).toContainText("NOT VERIFIED");
     await expect(page.locator("pre.stub")).toHaveCount(0);
   });
 
