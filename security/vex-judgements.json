@@ -236,5 +236,110 @@
     "state": "not_affected",
     "justification": "code_not_present",
     "detail": "quinn-udp 0.5.14 (crates/witness-viz/Cargo.lock, v0.43.0, v0.44.0, v0.45.0, v0.46.0): receive loop spins after a truncated datagram on recvmsg-only targets (Apple without fast-apple-datapath, BSDs, illumos). quinn-udp is reached only via quinn <- reqwest 0.13. In crates/witness-viz/Cargo.toml reqwest is a [dev-dependencies] entry only (Cargo.toml:48-49, same at every listed tag; [dependencies] at :27-46 has no TLS/QUIC/HTTP-client crate), and in crates/witness-viz/Cargo.lock reqwest is the sole parent of quinn and rustls-platform-verifier, quinn is the sole parent of quinn-proto and quinn-udp, and rustls-platform-verifier is the sole parent of webpki-root-certs. The release workflow builds the shipped witness-viz with `cargo build --release` (release.yml `Build witness-viz` step, :103@v0.43.0/v0.44.0, :118@v0.45.0/v0.46.0, and the Pages-build step `cargo build --release --locked --bin witness-viz`), which excludes dev-dependencies, so the crate is not in the shipped binary. Its only use is crates/witness-viz/tests/{integration,mcp}.rs, a test client talking to the loopback server over plain http://{addr}. The witness-viz server itself is axum over tokio::net::TcpListener (src/main.rs, main) with no TLS or QUIC. The root Cargo.lock and crates/witness-component/Cargo.lock contain none of these crates at any listed tag. witness-viz opens no UDP socket in production."
+  },
+  "RUSTSEC-2026-0566": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): empty writes to wasmtime_wasi::p2::pipe::AsyncWriteStream grow host memory. The type backs a guest stream only through AsyncStdoutStream or an embedder's own stream. witness configures stdio only with WasiCtxBuilder::new().inherit_stdio() (run.rs:236, :438), and wasmtime-wasi serves the inherited streams with StdioOutputStream (wasmtime-wasi src/cli/stdout.rs, p2_stream of Stdout and Stderr, read at 47.0.3, 48.0.1, 49.0.3, 49.0.5). No AsyncWriteStream or AsyncStdoutStream appears in crates/ at any listed tag (git grep). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0567": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): abort in builds without the `threads` cargo feature that enable the threads proposal. `threads` is on in every listed release (wasmtime default feature at v0.43.0 to v0.45.0; listed explicitly in the workspace Cargo.toml at v0.46.0), and witness never calls Config::wasm_features or wasm_threads. The only two Config::new() sites are run.rs:199 (sets only coredump_on_trap) and run.rs:431 (sets only wasm_component_model(false)). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0568": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): stale GC heap base. The upstream advisory states that an embedder which exposes no host function that allocates and returns GC objects is not affected. witness's host functions are wasmtime_wasi::p1 (run.rs:442) and p2 (run.rs:242), which have no GC types, and the --stub-imports closures (run.rs:283, :292), which return component-model values from zero_val; those have no GC reference type. No StructRef, ArrayRef or ExternRef is created in crates/. run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0569": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): panic in Caller::get_module_export. No call to it exists in crates/ (git grep at each tag), nor in wasmtime-wasi or wiggle at 47.0.3, 48.0.1, 49.0.3 or 49.0.5, which provide all core-module host functions witness links (run.rs:442). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0570": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): abort in builds without the `gc` cargo feature. `gc` is on in every listed release (wasmtime default feature at v0.43.0 to v0.45.0; listed explicitly in the workspace Cargo.toml at v0.46.0)."
+  },
+  "RUSTSEC-2026-0571": {
+    "state": "not_affected",
+    "justification": "code_not_present",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): the affected code is in wasmtime-wasi-http (HTTP/2 outgoing bodies). That crate is in none of the three shipped lockfiles at any listed tag; witness links only wasmtime-wasi p1 and p2 (run.rs:442, :242). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0572": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): the panic needs two component instances in one Store and a host that passes a stream or future from one to the other. witness instantiates one component per Store (run.rs:326) and the host never passes a stream or future: no StreamReader, FutureReader, StreamAny or FutureAny in crates/ (git grep), component exports are called with no arguments (run.rs:373), and zero_val rejects stream and future results. For a single component the advisory reports a trap at most. run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0573": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): needs gc_heap_may_move(false) or memory_may_move(false) together with a reservation that is not a multiple of the page size. The advisory states the default configuration is not affected. The only two Config::new() sites are run.rs:199 (sets only coredump_on_trap) and run.rs:431 (sets only wasm_component_model(false)). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0587": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime-wasi 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0): Windows sandbox escape through a drive-prefixed path component. witness ships a Windows build, but the guest needs a preopened directory. The WASI context is WasiCtxBuilder::new().inherit_stdio() only (run.rs:236, :438); no preopened_dir call exists in crates/ at any listed tag, so a guest has no directory descriptor. run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0592": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "url 2.5.8 (v0.43.0 to v0.46.2, all three lockfiles): stack overflow in Url::origin(). witness does not depend on url directly and calls neither Url::origin nor url::quirks::origin. The direct parents in the lockfiles are sourcemap 9.3.2, wasmtime-wasi, tower-http 0.6.11 and reqwest (0.13.4 at v0.43.0 and v0.44.0, 0.13.5 from v0.45.0; a dev-dependency of witness-viz); none of them calls origin() (source of each read, wasmtime-wasi at 47.0.3, 48.0.1, 49.0.3, 49.0.5 and 50.0.3). Fixed in witness 0.46.3 (url 2.5.9)."
+  },
+  "RUSTSEC-2026-0633": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): memory corruption when the embedder instantiates a non-exported core module taken from a backtrace, core dump or debug API. witness does read core dumps, but only WasmCoreDump::instances() (run.rs:389) to read counter globals with get_global (run.rs:395). It never calls WasmCoreDump::modules or FrameInfo::module, and its only instantiations are the user's own component (run.rs:326) and core module (run.rs:446). Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0635": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): the panic needs a host function that consumes a guest stream (DirectSource::remaining, for example WASIp3 write-via-stream). witness links only p1 (run.rs:442) and p2 (run.rs:242), which take no component-model stream; wasmtime_wasi::p3 is never linked, and the --stub-imports closures (run.rs:283, :292) ignore their parameters. Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0636": {
+    "state": "not_affected",
+    "justification": "code_not_present",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): needs a hook set with Store::call_hook. The `call-hook` cargo feature is not a wasmtime default, is not in witness's feature list and is not enabled by wasmtime-wasi or wiggle; no call_hook use exists in crates/. Fixed in witness 0.46.3 (wasmtime 51.0.1)."
+  },
+  "RUSTSEC-2026-0638": {
+    "state": "not_affected",
+    "justification": "requires_configuration",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): execution time superlinear in fuel; matters only with fuel metering. witness never enables fuel (no consume_fuel or set_fuel in crates/). The only two Config::new() sites are run.rs:199 (sets only coredump_on_trap) and run.rs:431 (sets only wasm_component_model(false)). Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0640": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): wrong roots from downcasts on OwnedRooted / ManuallyRooted, a host API that guests cannot trigger. Neither type appears in crates/ (git grep at each tag). Fixed in witness 0.46.3 (wasmtime 51.0.1)."
+  },
+  "RUSTSEC-2026-0641": {
+    "state": "not_affected",
+    "justification": "code_not_present",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): needs a hook set with Store::call_hook. The `call-hook` cargo feature is not a wasmtime default, is not in witness's feature list and is not enabled by wasmtime-wasi or wiggle; no call_hook use exists in crates/. Fixed in witness 0.46.3 (wasmtime 51.0.1)."
+  },
+  "RUSTSEC-2026-0642": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): needs a host function that synchronously re-enters Wasm on a different native stack. witness's own host functions, the --stub-imports closures (run.rs:283, :292), do not call Wasm. The sync WASI functions block on the calling thread (wasmtime-wasi runtime.rs in_tokio) and hand only file, stdin or name-lookup work, never the Store, to other threads. Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0643": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): needs a host resource destructor that makes a nested call into a component and handles its error. witness registers no resource (no LinkerInstance::resource or bindgen! in crates/), and wasmtime-wasi's p2 destructors only release host resources, in some cases after waiting for pending I/O; they have no access to the Store and never call into a component. Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0648": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "wasmtime 47.0.3 (v0.43.0) / 48.0.1 (v0.44.0) / 49.0.3 (v0.45.0) / 49.0.5 (v0.46.0) / 50.0.3 (v0.46.2): lists of zero-sized types escape hostcall fuel in the typed API. The advisory excludes embedders that use the dynamic Val API and embedders that provide only WASI; witness is both: exports are called with component Val (run.rs:373), stubs use func_new (run.rs:283, :292), and there is no bindgen!, func_wrap or get_typed_func in crates/. Fixed in witness 0.46.3 (wasmtime 51.0.1). run.rs = crates/witness/src/run.rs, lines at v0.45.0 to v0.46.4 (v0.44.0 the same unless noted; v0.43.0 seven lines earlier)."
+  },
+  "RUSTSEC-2026-0649": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "serde_json 1.0.151 / 1.0.154 (v0.43.0 to v0.46.3, all three lockfiles): RawValue deserialized from a serde_json Map can skip validation. No RawValue appears in crates/. None of the direct parents of serde_json uses it outside tests (axum 0.8.9 names it only in the tests of src/response/sse.rs). Fixed in witness 0.46.4 (serde_json 1.0.157)."
+  },
+  "RUSTSEC-2026-0659": {
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "detail": "serde_json 1.0.151 / 1.0.154 (v0.43.0 to v0.46.3, all three lockfiles): undefined behaviour when JSON text is deserialized into a map with bool keys. No map with bool keys is deserialized in crates/ (decision rows use BTreeMap<u32, bool>, a bool value), and none exists in the direct parents of serde_json. Fixed in witness 0.46.4 (serde_json 1.0.157)."
   }
 }
