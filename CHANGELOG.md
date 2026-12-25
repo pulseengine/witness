@@ -7,7 +7,7 @@ Versioning: [SemVer 2.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.46.5] — unreleased
+## [0.46.5] — 2026-12-26
 
 **witness no longer calls a condition "proved" or a decision "full MC/DC".** In
 older versions both could be wrong (#358). What witness can't verify now counts
