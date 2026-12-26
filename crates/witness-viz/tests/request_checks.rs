@@ -3,41 +3,50 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::mpsc;
 use std::time::Duration;
 
 struct Server {
     child: Child,
     port: u16,
     address: String,
-    _reports: tempfile::TempDir,
+    reports: tempfile::TempDir,
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+impl Server {
+    /// What the server wrote to stderr, for the message of a failed test.
+    fn errors(&self) -> String {
+        std::fs::read_to_string(self.reports.path().join("stderr.txt")).unwrap_or_default()
     }
 }
 
-/// A free port that no other test here got. The tests run side by side, and the system may
-/// hand out a port again before the server listens on it.
-fn free_port(reach: &str) -> u16 {
-    static TAKEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-    loop {
-        let listener = TcpListener::bind((reach, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut taken = TAKEN.lock().unwrap();
-        if !taken.contains(&port) {
-            taken.push(port);
-            return port;
+/// A server that ended by itself fails the test, also if every answer before was right.
+impl Drop for Server {
+    fn drop(&mut self) {
+        let ended = self.child.try_wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let state = match ended {
+            Ok(None) => "was still running".to_string(),
+            ref other => format!("had ended by itself: {other:?}"),
+        };
+        if std::thread::panicking() {
+            eprintln!("the server {state}; its stderr: {}", self.errors());
+        } else {
+            assert!(
+                matches!(ended, Ok(None)),
+                "the server {state}; its stderr: {}",
+                self.errors()
+            );
         }
     }
 }
 
+/// Start the server on a port the system picks for it, and read that port from its output.
+/// A port looked up here beforehand could go to another test before the server listens on it.
 fn start(bind: &str, reach: &str, extra: &[&str]) -> Server {
     let reports = tempfile::tempdir().unwrap();
     std::fs::create_dir(reports.path().join("alpha")).unwrap();
@@ -48,28 +57,39 @@ fn start(bind: &str, reach: &str, extra: &[&str]) -> Server {
             "conditions_proved":0,"conditions_gap":0,"conditions_dead":0},"decisions":[]}"#,
     )
     .unwrap();
-    let port = free_port(reach);
-    let child = Command::new(env!("CARGO_BIN_EXE_witness-viz"))
+    let stderr = std::fs::File::create(reports.path().join("stderr.txt")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_witness-viz"))
         .args(["--reports-dir", reports.path().to_str().unwrap()])
-        .args(["--bind", bind, "--port", &port.to_string()])
+        .args(["--bind", bind, "--port", "0"])
         .args(extra)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("RUST_LOG", "witness_viz=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(stderr)
         .spawn()
         .unwrap();
-    let server = Server {
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let mut server = Server {
         child,
-        port,
+        port: 0,
         address: reach.to_string(),
-        _reports: reports,
+        reports,
     };
-    for _ in 0..100 {
-        if TcpStream::connect((reach, port)).is_ok() {
-            return server;
+    // Reads until the server ends, so that its output never blocks it.
+    let (found, port) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            if let Some((_, address)) = line.split_once("listening on http://") {
+                let port = address.trim().rsplit(':').next().map(str::parse::<u16>);
+                let _ = found.send(port.unwrap().unwrap());
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
+    });
+    match port.recv_timeout(Duration::from_secs(30)) {
+        Ok(port) => server.port = port,
+        Err(e) => panic!("the server did not say where it listens: {e}"),
     }
-    panic!("the server did not start");
+    server
 }
 
 impl Server {
