@@ -58,13 +58,13 @@ fn regression_is_surfaced() {
     let base = vec![bundle("v", &[(0, 0, "proved")])];
     let head = vec![bundle("v", &[(0, 0, "gap")])];
     let md = render_pr_comment(&base, &head);
-    assert!(md.contains("Regressions"), "must have a regressions section: {md}");
+    assert!(md.contains("Fewer rows than before"), "must say that rows are missing: {md}");
     assert!(
-        md.contains("`v` decision #0 c0") && md.contains("proved → gap"),
+        md.contains("`v` decision #0 c0") && md.contains("not verified → gap"),
         "must name the regressed condition: {md}"
     );
-    // proved count delta 1 → 0 (-1) appears in the table.
-    assert!(md.contains("1 → 0 (-1)"), "table must show proved delta: {md}");
+    // The count 1 → 0 (-1) of not verified ones appears in the table.
+    assert!(md.contains("1 → 0 (-1)"), "table must show the delta: {md}");
 }
 
 #[test]
@@ -72,9 +72,9 @@ fn improvement_is_surfaced() {
     let base = vec![bundle("v", &[(0, 0, "gap")])];
     let head = vec![bundle("v", &[(0, 0, "proved")])];
     let md = render_pr_comment(&base, &head);
-    assert!(md.contains("Improvements"), "must have improvements section: {md}");
+    assert!(md.contains("More rows than before"), "must say that rows were added: {md}");
     assert!(
-        md.contains("gap → proved"),
+        md.contains("gap → not verified"),
         "must name the improved condition: {md}"
     );
 }
@@ -111,7 +111,7 @@ fn gap_to_dead_is_other_not_regression() {
         "gap↔dead is neither improvement nor regression: {md}"
     );
     assert!(
-        !md.contains("Regressions"),
+        !md.contains("Fewer rows"),
         "gap → dead must NOT count as a regression (neither was proved): {md}"
     );
 }

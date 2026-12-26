@@ -32,8 +32,8 @@ Two predicate types ship:
 - `https://pulseengine.eu/witness-coverage/v1` — branch-coverage
   summary (total, covered, per-function tallies, uncovered list).
   This is the v0.6.4+ default; suitable for codecov-style consumers.
-- `https://pulseengine.eu/witness-mcdc/v1` — full MC/DC truth tables,
-  per-decision verdicts, condition pairs with interpretation, plus a
+- `https://pulseengine.eu/witness-mcdc/v1` — truth tables and
+  the status of every condition (gap or dead, never proved), plus a
   `report_sha256` binding the canonical-JSON form of the report to
   the envelope payload. Added in v0.10.0; the artefact a regulator
   actually wants signed.

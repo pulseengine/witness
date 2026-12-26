@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use witness_viz::AppState;
 use witness_viz::export::{ExportOpts, run_export};
+use witness_viz::{AllowedHosts, AppState};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -30,8 +30,19 @@ struct Args {
     port: u16,
 
     /// Bind address (serve mode).
+    /// There is no login: with any other address than the default,
+    /// everybody who can reach it can read the reports.
     #[arg(long, default_value = "127.0.0.1", global = true)]
     bind: String,
+
+    /// Also answer to this name (serve mode), for example behind a proxy
+    /// or a forwarded port: `viewer.example` or `localhost:8080`. Can be
+    /// given more than once. Without it only localhost, 127.0.0.1, [::1]
+    /// and the address given with `--bind` are answered. With `--bind
+    /// 0.0.0.0` or `--bind [::]`, name the machine's own address here to
+    /// open the dashboard from another machine.
+    #[arg(long, value_name = "NAME", global = true, value_parser = witness_viz::hosts::parse_name)]
+    allow_host: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -94,8 +105,8 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("witness_viz=info,tower_http=warn"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("witness_viz=info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let args = Args::parse();
@@ -177,11 +188,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::PrComment { base, head, out }) => {
-            let base_set = witness_viz::data::load_report_set(&base)
-                .with_context(|| format!("loading base report set from {}", base.display()))?;
-            let head_set = witness_viz::data::load_report_set(&head)
-                .with_context(|| format!("loading head report set from {}", head.display()))?;
-            let md = witness_viz::prcomment::render_pr_comment(&base_set, &head_set);
+            let md = witness_viz::prcomment::pr_comment(&base, &head)?;
             match out {
                 Some(path) => {
                     std::fs::write(&path, md.as_bytes())
@@ -212,19 +219,23 @@ async fn serve(args: Args) -> Result<()> {
     }
 
     let state = AppState::new(reports);
-    let router = witness_viz::router(state);
-
     let addr = format!("{}:{}", args.bind, args.port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
     let actual = listener.local_addr()?;
+    let hosts = AllowedHosts::new(actual, &args.allow_host);
+    let router = witness_viz::router(state, hosts);
 
     tracing::info!(
         "witness-viz listening on http://{}:{}",
         args.bind,
         actual.port()
     );
+
+    if !actual.ip().is_loopback() {
+        tracing::warn!("there is no login: everybody who can reach {actual} can read the reports");
+    }
 
     axum::serve(listener, router).await?;
     Ok(())

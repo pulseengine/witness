@@ -1,9 +1,9 @@
 //! PR-comment MC/DC delta renderer (DEC-032, REQ-049).
 //!
-//! Pure function: takes two loaded report sets (base + head) and
+//! [`render_pr_comment`] takes two loaded report sets (base + head) and
 //! returns a Markdown string suitable for `gh pr comment --body-file`.
-//! No I/O, no axum — the binary loads the verdicts and pipes the
-//! result to stdout or `--out`.
+//! [`pr_comment`] loads the sets and names the reports that can't be
+//! read; the binary pipes the result to stdout or `--out`.
 //!
 //! Matching is by stable identity keys (DEC-032): verdicts by name,
 //! decisions by `id`, conditions by `index`. Anything present on only
@@ -11,8 +11,37 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::path::Path;
 
-use crate::data::{McdcReport, VerdictBundle};
+use anyhow::Context;
+
+use crate::data::{self, McdcReport, VerdictBundle};
+
+/// The comment for two report sets on disk. A report that can't be read on one side is named
+/// and compared on neither: it isn't "removed".
+pub fn pr_comment(base: &Path, head: &Path) -> anyhow::Result<String> {
+    let mut base_set = data::load_report_set(base)
+        .with_context(|| format!("loading base report set from {}", base.display()))?;
+    let mut head_set = data::load_report_set(head)
+        .with_context(|| format!("loading head report set from {}", head.display()))?;
+    let mut names = data::not_readable(base);
+    names.extend(data::not_readable(head));
+    names.sort();
+    names.dedup();
+    base_set.retain(|v| !names.contains(&v.name));
+    head_set.retain(|v| !names.contains(&v.name));
+    let mut md = render_pr_comment(&base_set, &head_set);
+    if names.is_empty() {
+        return Ok(md);
+    }
+    if base_set.is_empty() && head_set.is_empty() {
+        md = "_No other verdicts._\n".to_string();
+    }
+    let names = names.join("`, `");
+    Ok(format!(
+        "**Can't be read, so not compared: `{names}`**\n\n{md}"
+    ))
+}
 
 /// Render the Markdown MC/DC delta between `base` and `head`.
 pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> String {
@@ -33,8 +62,13 @@ pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> Stri
         return md;
     }
 
-    md.push_str("| verdict | decisions | full MC/DC | proved | gap | dead |\n");
-    md.push_str("|---|---|---|---|---|---|\n");
+    let mut reports = base_by.values().chain(head_by.values());
+    if reports.any(|r| r.not_verified.is_some()) {
+        let _ = writeln!(md, "**{}**\n", crate::data::NOT_VERIFIED);
+    }
+
+    md.push_str("| verdict | decisions | gap | not verified (part of gap) | dead |\n");
+    md.push_str("|---|---|---|---|---|\n");
 
     // TOTAL accumulators (base, head) per column.
     let mut t = Totals::default();
@@ -53,10 +87,8 @@ pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> Stri
 
         let bd = bo.map_or(0, |o| o.decisions_total);
         let hd = ho.map_or(0, |o| o.decisions_total);
-        let bf = bo.map_or(0, |o| o.decisions_full_mcdc);
-        let hf = ho.map_or(0, |o| o.decisions_full_mcdc);
-        let bp = bo.map_or(0, |o| o.conditions_proved);
-        let hp = ho.map_or(0, |o| o.conditions_proved);
+        let bn = b.map_or(0, McdcReport::conditions_not_verified);
+        let hn = h.map_or(0, McdcReport::conditions_not_verified);
         let bg = bo.map_or(0, |o| o.conditions_gap);
         let hg = ho.map_or(0, |o| o.conditions_gap);
         let bde = bo.map_or(0, |o| o.conditions_dead);
@@ -64,24 +96,22 @@ pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> Stri
 
         let _ = writeln!(
             md,
-            "| {label} | {} | {} | {} | {} | {} |",
+            "| {label} | {} | {} | {} | {} |",
             delta_cell(bd, hd),
-            delta_cell(bf, hf),
-            delta_cell(bp, hp),
             delta_cell(bg, hg),
+            delta_cell(bn, hn),
             delta_cell(bde, hde),
         );
 
-        t.add(bd, hd, bf, hf, bp, hp, bg, hg, bde, hde);
+        t.add([bd, hd, bg, hg, bn, hn, bde, hde]);
     }
 
     let _ = writeln!(
         md,
-        "| **TOTAL** | {} | {} | {} | {} | {} |",
+        "| **TOTAL** | {} | {} | {} | {} |",
         delta_cell(t.bd, t.hd),
-        delta_cell(t.bf, t.hf),
-        delta_cell(t.bp, t.hp),
         delta_cell(t.bg, t.hg),
+        delta_cell(t.bn, t.hn),
         delta_cell(t.bde, t.hde),
     );
     md.push('\n');
@@ -120,8 +150,8 @@ pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> Stri
         md.push_str("_No per-condition status changes._\n");
     } else {
         // Regressions first — that's what blocks a PR.
-        section(&mut md, "⚠️ Regressions (proved → gap/dead)", &regressions);
-        section(&mut md, "✅ Improvements (gap/dead → proved)", &improvements);
+        section(&mut md, "⚠️ Fewer rows than before (not verified → gap/dead)", &regressions);
+        section(&mut md, "More rows than before (gap/dead → not verified)", &improvements);
         section(&mut md, "Other transitions (gap ↔ dead)", &other);
     }
 
@@ -132,39 +162,23 @@ pub fn render_pr_comment(base: &[VerdictBundle], head: &[VerdictBundle]) -> Stri
 struct Totals {
     bd: u32,
     hd: u32,
-    bf: u32,
-    hf: u32,
-    bp: u32,
-    hp: u32,
     bg: u32,
     hg: u32,
+    bn: u32,
+    hn: u32,
     bde: u32,
     hde: u32,
 }
 
 impl Totals {
-    #[allow(clippy::too_many_arguments)]
-    fn add(
-        &mut self,
-        bd: u32,
-        hd: u32,
-        bf: u32,
-        hf: u32,
-        bp: u32,
-        hp: u32,
-        bg: u32,
-        hg: u32,
-        bde: u32,
-        hde: u32,
-    ) {
+    /// Base and head for decisions, gap, not verified and dead, in the order of the fields.
+    fn add(&mut self, [bd, hd, bg, hg, bn, hn, bde, hde]: [u32; 8]) {
         self.bd = self.bd.saturating_add(bd);
         self.hd = self.hd.saturating_add(hd);
-        self.bf = self.bf.saturating_add(bf);
-        self.hf = self.hf.saturating_add(hf);
-        self.bp = self.bp.saturating_add(bp);
-        self.hp = self.hp.saturating_add(hp);
         self.bg = self.bg.saturating_add(bg);
         self.hg = self.hg.saturating_add(hg);
+        self.bn = self.bn.saturating_add(bn);
+        self.hn = self.hn.saturating_add(hn);
         self.bde = self.bde.saturating_add(bde);
         self.hde = self.hde.saturating_add(hde);
     }
@@ -189,13 +203,13 @@ fn collect_transitions(
         let base_cond: BTreeMap<u32, &str> = bd
             .conditions
             .iter()
-            .map(|c| (c.index, c.status.as_str()))
+            .map(|c| (c.index, c.label()))
             .collect();
         for hc in &hd.conditions {
             let Some(&bs) = base_cond.get(&hc.index) else {
                 continue;
             };
-            let hs = hc.status.as_str();
+            let hs = hc.label();
             if bs == hs {
                 continue;
             }
@@ -208,7 +222,7 @@ fn collect_transitions(
                 bs = bs,
                 hs = hs,
             );
-            match (bs == "proved", hs == "proved") {
+            match (bs == "not verified", hs == "not verified") {
                 (true, false) => regressions.push(loc),
                 (false, true) => improvements.push(loc),
                 _ => other.push(loc),

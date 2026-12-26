@@ -88,10 +88,10 @@ fn export_writes_self_contained_static_site() {
         out.join("decision/foo/1.html").is_file(),
         "decision/foo/1.html"
     );
-    // v0.24 — proved conditions don't get a drill-down page.
+    // Every condition is a gap or dead, so each has a page.
     assert!(
-        !out.join("gap/foo/1/0.html").exists(),
-        "gap/foo/1/0.html (proved condition) must be skipped"
+        out.join("gap/foo/1/0.html").is_file(),
+        "gap/foo/1/0.html (not verified)"
     );
     assert!(
         out.join("gap/foo/1/1.html").is_file(),
@@ -104,8 +104,8 @@ fn export_writes_self_contained_static_site() {
     assert_eq!(summary.verdicts, 1);
     assert_eq!(summary.decisions, 1);
     assert_eq!(summary.conditions, 2);
-    // index + verdict + decision + 1 gap (proved condition skipped) = 4
-    assert_eq!(summary.pages_written, 4, "expected 4 pages, got {summary:?}");
+    // index + verdict + decision + 2 gap
+    assert_eq!(summary.pages_written, 5, "expected 5 pages, got {summary:?}");
     assert!(summary.bytes_written > 1_000, "bytes should be > 1K");
 
     // Link relativeness checks — the whole point of the export refactor.
@@ -169,7 +169,7 @@ fn export_writes_self_contained_static_site() {
 
     // Manifest contains expected counts.
     let mf = std::fs::read_to_string(out.join("summary.json")).expect("read manifest");
-    assert!(mf.contains("\"pages_written\": 4"), "manifest pages_written: {mf}");
+    assert!(mf.contains("\"pages_written\": 5"), "manifest pages_written: {mf}");
     assert!(mf.contains("\"verdicts\": 1"), "manifest verdicts: {mf}");
 
     // Without --source-root, no source snippet is emitted.

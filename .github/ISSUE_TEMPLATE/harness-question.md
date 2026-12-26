@@ -10,12 +10,12 @@ assignees: []
 
 <!-- e.g. "drive witness from a Node WASI harness for an embedded
      board that can't run wasmtime" or "extend our existing kiln
-     harness to produce v2 snapshots for full MC/DC" -->
+     harness to produce v2 snapshots with truth tables" -->
 
 ## Schema version you're targeting
 
 - [ ] `witness-harness-v1` (counters only — branch coverage)
-- [ ] `witness-harness-v2` (counters + brvals + brcnts + trace — MC/DC)
+- [ ] `witness-harness-v2` (counters + brvals + brcnts + trace — truth tables)
 
 ## What blocks you
 
@@ -35,6 +35,7 @@ assignees: []
 {
   "schema": "witness-harness-v2",
   "counters": { ... },
+  "aborted": [ ... ],
   "rows": [ ... ]
 }
 ```

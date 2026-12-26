@@ -7,6 +7,14 @@
   "required": ["schema", "witness_version", "module", "overall", "decisions", "trace_health"],
   "additionalProperties": false,
   "properties": {
+    "nothing_measured": {
+      "description": "v0.46.5 (REQ-079): present only when the report says nothing about the tests: no branches or decisions in the module, or none of them recorded in this run; says why.",
+      "type": "string"
+    },
+    "incomplete": {
+      "description": "v0.46.5 (REQ-079): present only when part of the run is missing (trace memory full, or a call that did not return); says what. No decision counts as full MC/DC then.",
+      "type": "string"
+    },
     "schema": {
       "description": "Schema URL identifying this document. Always equal to the URL `https://pulseengine.eu/witness-mcdc/v1`.",
       "type": "string",
@@ -260,16 +268,16 @@
       }
     },
     "TraceHealth": {
-      "description": "Health of the per-row capture path. Reporters MUST refuse to emit MC/DC verdicts when `overflow` is true.",
+      "description": "Health of the per-row capture path. When `overflow` is true, witness marks the report `incomplete`, counts no decision as full and exits with 1.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "overflow": {
-          "description": "True if any per-condition counter saturated between row markers (degenerate condition: a row evaluated the same condition more than once).",
+          "description": "True if the trace memory was full, so records are missing. Up to v0.46.4 no real run set it.",
           "type": "boolean"
         },
         "rows": {
-          "description": "Total rows captured across all decisions.",
+          "description": "The calls made with `--invoke`, or the rows a harness reported. Not the number of truth-table rows: count the entries in `truth_table` for that.",
           "type": "integer",
           "minimum": 0
         },
@@ -291,6 +299,26 @@
           "description": "v0.9.8 — number of Wasm memory pages the instrumented module allocates for its trace buffer (default 16 = 1 MiB).",
           "type": "integer",
           "minimum": 0
+        },
+        "records_lost": {
+          "description": "v0.46.5: trace records that found no room. Absent when 0; absent with `overflow` true means that the number is not known.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "aborted_calls": {
+          "description": "v0.46.5: names of the invocations that did not return. Absent when none is known.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "not_measured": {
+          "description": "v0.46.5: functions (index in the module, name and reason) whose decisions get no result, because witness doesn't see or can't record all of their branches. Their decisions have no rows. Absent when there is none.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "trace_format": {
+          "description": "v0.46.5: format of the trace records the module wrote. Absent up to v0.46.4: a condition can then be recorded wrongly, and witness marks an MC/DC report with such rows `incomplete`.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

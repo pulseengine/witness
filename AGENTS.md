@@ -98,8 +98,8 @@ to work on witness effectively.
 
 ## What witness is
 
-witness is a small CLI tool that produces MC/DC-style branch coverage reports
-for WebAssembly components. Point it at a `.wasm` module and a test-harness
+witness is a small CLI tool that produces branch coverage reports with truth
+tables for WebAssembly components. witness shows which branches of your module the tests took, measured on an instrumented copy. It can't tell whether every condition in the source was shown. That has to be measured in the compiler, before it merges conditions. Point it at a `.wasm` module and a test-harness
 command; get a coverage report keyed to `(module, function, offset)` out.
 
 ## Why witness exists

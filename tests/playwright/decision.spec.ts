@@ -26,22 +26,22 @@ test.describe("decision /decision/{verdict}/{id}", () => {
     }
   });
 
-  test("status indicator status-full_mcdc shown for triangle/0", async ({ page }) => {
+  test("status indicator status-no_witness shown for triangle/0", async ({ page }) => {
     await page.goto("/decision/triangle/0");
-    await expect(page.locator(".status.status-full_mcdc").first()).toBeVisible();
+    await expect(page.locator(".status.status-no_witness").first()).toBeVisible();
   });
 
-  test("Independent-effect pairs heading exists", async ({ page }) => {
+  test("Pairs of rows heading exists", async ({ page }) => {
     await page.goto("/decision/triangle/0");
     await expect(
-      page.locator("h2", { hasText: /Independent-effect pairs/i }),
+      page.locator("h2", { hasText: /Pairs of rows per branch/i }),
     ).toBeVisible();
   });
 
-  test("at least one condition is shown as proved", async ({ page }) => {
+  test("at least one condition is shown as not verified", async ({ page }) => {
     await page.goto("/decision/triangle/0");
-    const proved = page.locator("ul.conditions li.cond-proved");
-    expect(await proved.count()).toBeGreaterThan(0);
+    const conditions = page.locator("ul.conditions li.cond-gap");
+    await expect(conditions.first()).toContainText("NOT VERIFIED");
   });
 
   test("/decision/triangle/999 returns 404", async ({ page }) => {

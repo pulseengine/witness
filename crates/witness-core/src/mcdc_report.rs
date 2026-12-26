@@ -53,6 +53,15 @@ pub enum McdcSchemaVersion {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct McdcReport {
+    /// REQ-079 — set, and first in every format, when part of the run is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+    /// REQ-079 — set when the report says nothing about the tests: why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nothing_measured: Option<String>,
+    /// [`NOT_VERIFIED`], set when a condition here has that reason. Not in v1 and v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_verified: Option<String>,
     pub schema: String,
     pub witness_version: String,
     pub module: String,
@@ -83,9 +92,12 @@ fn default_polarity() -> String {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct McdcOverall {
     pub decisions_total: u32,
+    /// Always 0 since v0.46.5: see [`NOT_VERIFIED`]. Kept for programs that read it.
     pub decisions_full_mcdc: u32,
     pub conditions_total: u32,
+    /// Always 0 since v0.46.5, like `decisions_full_mcdc`.
     pub conditions_proved: u32,
+    /// Includes the conditions with the reason `not_verified`.
     pub conditions_gap: u32,
     pub conditions_dead: u32,
 }
@@ -116,6 +128,9 @@ pub struct DecisionVerdict {
     pub conditions: Vec<ConditionVerdict>,
     /// Read-only view of `DecisionRow` for downstream renderers.
     pub truth_table: Vec<RowView>,
+    /// [`OUTCOME_DERIVED`], set when the outcomes in `truth_table` are derived. Not in v1 and v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_note: Option<String>,
     pub status: DecisionStatus,
     /// v0.11.5 — discriminant-bit independent-effect derivation for
     /// br_table-shape decisions. Present only when (a) the decision
@@ -131,7 +146,7 @@ pub struct DecisionVerdict {
     /// distinct non-`None` `inline_context` observed across the
     /// decision's rows that has at least 2 rows. Each entry runs the
     /// same MC/DC kernel as the headline (using only that context's
-    /// rows), so reviewers can see "this Decision is FullMcdc when
+    /// rows), so reviewers can see "this Decision has all its pairs when
     /// inlined from `validate.rs:5` but Partial when inlined from
     /// `audit.rs:10`" without losing the unified-Decision shape.
     /// Empty when no rows carry inline_context tags (pre-v0.13
@@ -184,10 +199,8 @@ pub struct PerContextVerdict {
 /// tries to find independent-effect witness pairs across rows. Two
 /// rows form an independent-effect pair for bit *i* when bit *i*
 /// differs and the firing arm differs (because the arm fired *is*
-/// the outcome for a switch-shape decision). When such a pair
-/// exists for every set bit in the observed range, the decision is
-/// "audit-proved" — equivalent to the per-condition MC/DC verdict
-/// for boolean decisions.
+/// the outcome for a switch-shape decision). Since v0.46.5 no bit is
+/// called proved: see [`NOT_VERIFIED`].
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct BrTableAudit {
     /// Number of bits the audit considered. Equal to the highest set
@@ -198,24 +211,15 @@ pub struct BrTableAudit {
     pub bit_width: u32,
     /// Per-bit verdict in ascending bit-position order (bit 0 first).
     pub bits: Vec<BrTableBitVerdict>,
-    /// Aggregate audit status. `proved` when every bit position has a
-    /// witness pair; `partial` when some bits are proved and some
-    /// have gaps; `gap` when any bit is proved-against and missing a
-    /// pair (test corpus is too narrow); `not_applicable` when the
-    /// decision is reached but no rows carried the required
-    /// `raw_brvals` (pre-v0.11.5 instrumentation).
+    /// `gap` since v0.46.5.
     pub status: BrTableAuditStatus,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum BrTableAuditStatus {
-    /// Every bit position has an independent-effect witness pair.
-    Proved,
-    /// Some bit positions are proved; some have gaps.
-    Partial,
-    /// At least one bit position was observed across rows but no
-    /// independent-effect pair was found for it.
+    /// Reports up to v0.46.4 also say `proved` or `partial`; both are read as this.
+    #[serde(alias = "proved", alias = "partial")]
     Gap,
     /// Decision was reached but no rows carried `raw_brvals` data
     /// (pre-v0.11.5 instrumentation).
@@ -228,19 +232,13 @@ pub struct BrTableBitVerdict {
     /// Bit position (0 = least-significant).
     pub bit: u32,
     pub status: BrTableBitStatus,
-    /// Row pair witnessing independent effect of this bit. Present
-    /// only when `status == Proved`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pair: Option<[u32; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum BrTableBitStatus {
-    /// Found a row pair where this bit differs and the firing arm
-    /// differs accordingly.
-    Proved,
-    /// Bit was observed but no proving pair found across the run.
+    /// The bit was observed. Reports up to v0.46.4 also say `proved`.
+    #[serde(alias = "proved")]
     Gap,
     /// Bit position is dead — every observed discriminant agreed on
     /// this bit's value.
@@ -250,12 +248,10 @@ pub enum BrTableBitStatus {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionStatus {
-    /// Every condition has an independent-effect witness pair.
-    FullMcdc,
-    /// Some conditions are proved, others have gaps.
-    Partial,
-    /// Decision was reached but no conditions could be proved
-    /// (e.g. only one row exists, or all rows have the same vector).
+    /// The decision was reached. That's all witness says since v0.46.5: see
+    /// [`NOT_VERIFIED`]. Reports up to v0.46.4 also say `full_mcdc` or
+    /// `partial`; both are read as this.
+    #[serde(alias = "full_mcdc", alias = "partial")]
     NoWitness,
     /// Decision had zero rows in the run.
     Unreached,
@@ -266,22 +262,14 @@ pub struct ConditionVerdict {
     pub index: u32,
     pub branch_id: u32,
     pub status: ConditionStatus,
-    /// `unique-cause` when both rows of the proving pair fully evaluated
-    /// every condition; `masking` when any other condition in the pair
-    /// was short-circuited (DO-178C masking variant); `unique-cause-plus-
-    /// masking` for the in-between case. `None` when no pair was found.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub interpretation: Option<String>,
-    /// Row ids of the proving pair. `None` when no pair was found.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pair: Option<[u32; 2]>,
     /// When `status` is `Gap`, a recommended condition vector that would
     /// close the missing pair. The expected outcome is "differs from the
     /// existing row this is paired with".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap_closure: Option<GapClosure>,
-    /// #352 — machine-readable reason a condition is not `Proved`.
-    /// `outcome_unverified`: a row pair that differs on this condition
+    /// Machine-readable reason for a gap. `not_verified` ([`NOT_VERIFIED_REASON`]):
+    /// the tests took this branch both ways (a `br_table` arm: they took it), but
+    /// witness can't tell whether that shows every condition of the source. `outcome_unverified` (#352): a row pair that differs on this condition
     /// exists, but its decision outcomes were not observed (they would
     /// have had to be inferred from condition values, which is unsound for
     /// a decision with an unobserved trailing operand). Absent otherwise.
@@ -292,10 +280,9 @@ pub struct ConditionVerdict {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum ConditionStatus {
-    /// Independent-effect proved by an existing row pair.
-    Proved,
-    /// Condition was evaluated in at least one row but no proving pair
-    /// exists; need an additional test row.
+    /// Condition was evaluated in at least one row. Everything witness doesn't
+    /// verify is a gap; `reason` says why. Reports up to v0.46.4 also say `proved`.
+    #[serde(alias = "proved")]
     Gap,
     /// Condition never evaluated across any row in the run.
     Dead,
@@ -343,8 +330,10 @@ pub struct RowView {
 /// capped, so stripping loses only the explanation, never the honesty.
 fn strip_v3_guard_fields(d: &mut DecisionVerdict) {
     d.status_reason = None;
+    d.outcome_note = None;
     d.unobserved_tail_conditions = 0;
-    for c in &mut d.conditions {
+    let views = d.per_context.iter_mut().flat_map(|v| &mut v.conditions);
+    for c in d.conditions.iter_mut().chain(views) {
         c.reason = None;
     }
 }
@@ -360,6 +349,7 @@ impl McdcReport {
         match schema {
             McdcSchemaVersion::V1 => {
                 report.schema = MCDC_SCHEMA_URL.to_string();
+                report.not_verified = None;
                 for d in &mut report.decisions {
                     strip_v3_guard_fields(d);
                     d.per_context.clear();
@@ -371,6 +361,7 @@ impl McdcReport {
             }
             McdcSchemaVersion::V2 => {
                 report.schema = MCDC_SCHEMA_URL_V2.to_string();
+                report.not_verified = None;
                 // v2 strips v3-only fields; keeps v2 fields intact.
                 for d in &mut report.decisions {
                     strip_v3_guard_fields(d);
@@ -401,7 +392,7 @@ impl McdcReport {
         let mut decisions: Vec<DecisionVerdict> = Vec::with_capacity(record.decisions.len());
 
         for d in &record.decisions {
-            let verdict = analyse_decision(d, &record.branches);
+            let mut verdict = analyse_decision(d, &record.branches);
             // v0.9.7 — br_table-shape decisions are arm-coverage, not
             // Boolean MC/DC. Count their conditions in proved/gap/dead
             // (so reviewers see arm-hit truth) but exclude them from
@@ -428,18 +419,24 @@ impl McdcReport {
                             | crate::instrument::BranchKind::BrTableDefault
                     )
                 });
+            // Without rows only: other decisions of the function may have a result.
+            if d.rows.is_empty()
+                && record.branches.iter().any(|b| {
+                    d.condition_branch_ids.contains(&b.id)
+                        && record
+                            .trace_health
+                            .not_measured
+                            .contains_key(&b.function_index)
+                })
+            {
+                verdict.status_reason = Some(NOT_MEASURED_REASON.to_string());
+            }
             if !is_br_table {
                 overall.decisions_total = overall.decisions_total.saturating_add(1);
-                if matches!(verdict.status, DecisionStatus::FullMcdc) {
-                    overall.decisions_full_mcdc = overall.decisions_full_mcdc.saturating_add(1);
-                }
             }
             for c in &verdict.conditions {
                 overall.conditions_total = overall.conditions_total.saturating_add(1);
                 match c.status {
-                    ConditionStatus::Proved => {
-                        overall.conditions_proved = overall.conditions_proved.saturating_add(1);
-                    }
                     ConditionStatus::Gap => {
                         overall.conditions_gap = overall.conditions_gap.saturating_add(1);
                     }
@@ -451,7 +448,23 @@ impl McdcReport {
             decisions.push(verdict);
         }
 
+        // REQ-079 — with part of the run missing, no decision has all its rows.
+        let health = &record.trace_health;
+        let incomplete = health.incomplete().or_else(|| health.old_rows());
+        if incomplete.is_some() {
+            for d in &mut decisions {
+                if d.all_branches_seen() {
+                    d.status_reason = None;
+                }
+            }
+        }
+
+        let nothing_measured = crate::measured::no_decisions(overall.decisions_total, &decisions);
+        let not_verified = (count_not_verified(&decisions) > 0).then(|| NOT_VERIFIED.to_string());
         McdcReport {
+            incomplete,
+            nothing_measured,
+            not_verified,
             schema: MCDC_SCHEMA_URL.to_string(),
             witness_version: env!("CARGO_PKG_VERSION").to_string(),
             module: record.module_path.clone(),
@@ -464,17 +477,36 @@ impl McdcReport {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+        let unseen = self.trace_health.not_measured_line();
+        for why in [
+            &self.incomplete,
+            &unseen,
+            &self.nothing_measured,
+            &self.not_verified,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out.push_str(&format!("{why}\n"));
+        }
         out.push_str(&format!("module: {}\n", self.module));
-        out.push_str(&format!(
-            "decisions: {}/{} full MC/DC; conditions: {} proved, {} gap, {} dead\n",
-            self.overall.decisions_full_mcdc,
-            self.overall.decisions_total,
-            self.overall.conditions_proved,
-            self.overall.conditions_gap,
-            self.overall.conditions_dead,
-        ));
-        if self.trace_health.overflow {
-            out.push_str("WARNING: trace overflow detected — verdicts may be incomplete\n");
+        if self.overall.decisions_total > 0 {
+            out.push_str(&format!(
+                "decisions: {}/{} full MC/DC{}; conditions: {} proved, {} gap, {} dead\n",
+                self.overall.decisions_full_mcdc,
+                self.overall.decisions_total,
+                not_measured_part(&self.trace_health),
+                self.overall.conditions_proved,
+                self.overall.conditions_gap,
+                self.overall.conditions_dead,
+            ));
+            // On a line of its own, after the totals: programs read the first "N gap".
+            match count_not_verified(&self.decisions) {
+                0 => {}
+                n => out.push_str(&format!(
+                    "not verified: {n} of the conditions counted as gap\n"
+                )),
+            }
         }
         for d in &self.decisions {
             out.push_str(&format!(
@@ -487,15 +519,22 @@ impl McdcReport {
                 d.source_line.map(|l| format!(":{l}")).unwrap_or_default(),
                 d.status,
             ));
+            if d.status_reason.as_deref() == Some(NOT_MEASURED_REASON) {
+                out.push_str("  NOT MEASURED: see the first lines of this report.\n");
+            }
             if d.unobserved_tail_conditions > 0 {
                 out.push_str(&format!(
                     "  NOTE: {} trailing operand(s) of this decision produce its value and have no \
-                     branch, so witness never observes them; status is capped at Partial \
-                     (reason: {UNOBSERVED_TAIL_REASON}). Row outcomes come from the real return value, never inferred from conditions.\n",
+                     branch, so witness never observes them \
+                     (reason: {UNOBSERVED_TAIL_REASON}). Row outcomes come from the real return value, never inferred from conditions; they can be wrong for a small array or struct.\n",
                     d.unobserved_tail_conditions
                 ));
             }
-            out.push_str("  truth table:\n");
+            if d.outcomes_derived() {
+                out.push_str(&format!("  truth table ({OUTCOME_DERIVED}):\n"));
+            } else {
+                out.push_str("  truth table:\n");
+            }
             for r in &d.truth_table {
                 let cells = r
                     .evaluated
@@ -516,16 +555,12 @@ impl McdcReport {
             out.push_str("  conditions:\n");
             for c in &d.conditions {
                 match c.status {
-                    ConditionStatus::Proved => {
-                        let pair = c.pair.unwrap_or([0, 0]);
-                        let interp = c.interpretation.as_deref().unwrap_or("unspecified");
-                        out.push_str(&format!(
-                            "    c{} (branch {}): proved via rows {}+{} ({})\n",
-                            c.index, c.branch_id, pair[0], pair[1], interp,
-                        ));
-                    }
                     ConditionStatus::Gap => {
                         out.push_str(&format!("    c{} (branch {}): GAP", c.index, c.branch_id));
+                        if c.branch_seen() {
+                            out.push_str(", not verified\n");
+                            continue;
+                        }
                         if let Some(gap) = &c.gap_closure {
                             let cells = gap
                                 .evaluated
@@ -551,23 +586,15 @@ impl McdcReport {
                     }
                 }
             }
-            // v0.33 (DEC-041) — surface the discriminant-bit audit, the
-            // sound MC/DC evidence for table dispatch. The per-arm lines
-            // above are branch coverage; this is what backs (or refuses)
-            // the FullMcdc verdict.
+            // v0.33 (DEC-041) — surface the discriminant-bit audit. The per-arm lines
+            // above are branch coverage.
             if let Some(audit) = &d.br_table_audit {
                 out.push_str(&format!(
                     "  br_table bit-audit ({} bit(s)): {:?}\n",
                     audit.bit_width, audit.status
                 ));
                 for bit in &audit.bits {
-                    match &bit.pair {
-                        Some(pair) => out.push_str(&format!(
-                            "    bit {}: {:?} via discriminant rows {}+{}\n",
-                            bit.bit, bit.status, pair[0], pair[1]
-                        )),
-                        None => out.push_str(&format!("    bit {}: {:?}\n", bit.bit, bit.status)),
-                    }
+                    out.push_str(&format!("    bit {}: {:?}\n", bit.bit, bit.status));
                 }
             }
         }
@@ -590,6 +617,15 @@ pub fn from_run_file(path: &Path) -> Result<McdcReport> {
 /// per file plus an overall total.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct McdcRollup {
+    /// REQ-079 — set, and first in every format, when part of the run is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+    /// REQ-079 — set when the report says nothing about the tests: why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nothing_measured: Option<String>,
+    /// [`NOT_VERIFIED`], set when a condition here has that reason. Not in v1 and v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_verified: Option<String>,
     pub schema: String,
     pub witness_version: String,
     pub module: String,
@@ -656,15 +692,9 @@ impl McdcRollup {
                 conditions_dead: 0,
             });
             entry.decisions_total = entry.decisions_total.saturating_add(1);
-            if matches!(d.status, DecisionStatus::FullMcdc) {
-                entry.decisions_full_mcdc = entry.decisions_full_mcdc.saturating_add(1);
-            }
             for c in &d.conditions {
                 entry.conditions_total = entry.conditions_total.saturating_add(1);
                 match c.status {
-                    ConditionStatus::Proved => {
-                        entry.conditions_proved = entry.conditions_proved.saturating_add(1);
-                    }
                     ConditionStatus::Gap => {
                         entry.conditions_gap = entry.conditions_gap.saturating_add(1);
                     }
@@ -682,6 +712,9 @@ impl McdcRollup {
         by_file.sort_by_key(|f| std::cmp::Reverse(f.decisions_total));
 
         McdcRollup {
+            incomplete: r.incomplete.clone(),
+            nothing_measured: r.nothing_measured.clone(),
+            not_verified: r.not_verified.clone(),
             schema: format!("{MCDC_SCHEMA_URL}/rollup"),
             witness_version: r.witness_version.clone(),
             module: r.module.clone(),
@@ -693,19 +726,32 @@ impl McdcRollup {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+        let unseen = self.trace_health.not_measured_line();
+        for why in [
+            &self.incomplete,
+            &unseen,
+            &self.nothing_measured,
+            &self.not_verified,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out.push_str(&format!("{why}\n"));
+        }
         out.push_str(&format!("module: {}\n", self.module));
+        if self.overall.decisions_total == 0 {
+            return out;
+        }
         out.push_str(&format!(
-            "overall: {}/{} full MC/DC; conditions: {} proved, {} gap, {} dead ({} total)\n",
+            "overall: {}/{} full MC/DC{}; conditions: {} proved, {} gap, {} dead ({} total)\n",
             self.overall.decisions_full_mcdc,
             self.overall.decisions_total,
+            not_measured_part(&self.trace_health),
             self.overall.conditions_proved,
             self.overall.conditions_gap,
             self.overall.conditions_dead,
             self.overall.conditions_total,
         ));
-        if self.trace_health.overflow {
-            out.push_str("WARNING: trace overflow detected — verdicts may be incomplete\n");
-        }
         out.push('\n');
         out.push_str(&format!(
             "{:<40} {:>10} {:>10} {:>10} {:>10} {:>10}\n",
@@ -771,8 +817,8 @@ fn analyse_decision(
     // BrTableTarget / BrTableDefault entries that share a
     // (function, file, line) triple. There's no Boolean MC/DC to
     // prove (arms are mutually exclusive); per-arm coverage is the
-    // honest measurement. Use BranchHit.hits to mark each condition
-    // Proved (counter > 0) or Dead (counter = 0).
+    // honest measurement. Use BranchHit.hits to tell an arm that ran
+    // (counter > 0) from a Dead one (counter = 0).
     let condition_kinds: Vec<crate::instrument::BranchKind> = d
         .condition_branch_ids
         .iter()
@@ -798,44 +844,29 @@ fn analyse_decision(
                     .find(|b| b.id == bid)
                     .map(|b| b.hits)
                     .unwrap_or(0);
-                let (status, interpretation) = if hits > 0 {
-                    (ConditionStatus::Proved, Some("br-table-arm".to_string()))
+                let (status, reason) = if hits > 0 {
+                    (ConditionStatus::Gap, Some(NOT_VERIFIED_REASON.to_string()))
                 } else {
                     (ConditionStatus::Dead, None)
                 };
                 ConditionVerdict {
-                    reason: None,
+                    reason,
                     index: u32::try_from(i).unwrap_or(u32::MAX),
                     branch_id: bid,
                     status,
-                    interpretation,
-                    pair: None,
                     gap_closure: None,
                 }
             })
             .collect();
-        let any_proved = conditions
+        let any_arm_ran = conditions
             .iter()
-            .any(|c| matches!(c.status, ConditionStatus::Proved));
-        // v0.11.5 — derive the discriminant-bit audit verdict from
-        // the captured `raw_brvals` per row. Skipped silently when
-        // pre-v0.11.5 instrumentation produced no raw values.
+            .any(|c| matches!(c.status, ConditionStatus::Gap));
+        // v0.11.5 — derive the discriminant-bit audit from the captured
+        // `raw_brvals` per row. Skipped silently when pre-v0.11.5
+        // instrumentation produced no raw values.
         let br_table_audit = derive_br_table_audit(d);
-        // v0.33 (DEC-041) — the MC/DC verdict is the bit-level audit,
-        // never arm execution. Marking an arm Proved because hits>0 (and
-        // the decision FullMcdc when no arm is Dead) was branch coverage
-        // mislabelled as MC/DC: a single observation, or rows lacking the
-        // raw discriminant, can't demonstrate independent effect.
-        // FullMcdc now requires a Proved audit; otherwise the decision is
-        // Partial when any arm ran, else Unreached.
-        let audit_proved = matches!(
-            br_table_audit.as_ref().map(|a| &a.status),
-            Some(BrTableAuditStatus::Proved)
-        );
-        let status = if audit_proved {
-            DecisionStatus::FullMcdc
-        } else if any_proved {
-            DecisionStatus::Partial
+        let status = if any_arm_ran {
+            DecisionStatus::NoWitness
         } else {
             DecisionStatus::Unreached
         };
@@ -843,6 +874,7 @@ fn analyse_decision(
         // finding to filter per context; per_context stays empty.
         return DecisionVerdict {
             status_reason: None,
+            outcome_note: outcomes_derived(&truth_table, 0).then(|| OUTCOME_DERIVED.to_string()),
             unobserved_tail_conditions: 0,
             id: d.id,
             source_file: d.source_file.clone(),
@@ -860,6 +892,7 @@ fn analyse_decision(
     if d.rows.is_empty() {
         return DecisionVerdict {
             status_reason: None,
+            outcome_note: None,
             unobserved_tail_conditions: 0,
             id: d.id,
             source_file: d.source_file.clone(),
@@ -875,8 +908,6 @@ fn analyse_decision(
                     index: u32::try_from(i).unwrap_or(u32::MAX),
                     branch_id: bid,
                     status: ConditionStatus::Dead,
-                    interpretation: None,
-                    pair: None,
                     gap_closure: None,
                 })
                 .collect(),
@@ -898,22 +929,18 @@ fn analyse_decision(
                 index: i,
                 branch_id,
                 status: ConditionStatus::Dead,
-                interpretation: None,
-                pair: None,
                 gap_closure: None,
             });
             continue;
         }
 
         match find_independent_effect_pair(&d.rows, i, n) {
-            Some((r1, r2, interpretation)) => {
+            Some(_) => {
                 conditions.push(ConditionVerdict {
-                    reason: None,
+                    reason: Some(NOT_VERIFIED_REASON.to_string()),
                     index: i,
                     branch_id,
-                    status: ConditionStatus::Proved,
-                    interpretation: Some(interpretation),
-                    pair: Some([r1, r2]),
+                    status: ConditionStatus::Gap,
                     gap_closure: None,
                 });
             }
@@ -924,39 +951,21 @@ fn analyse_decision(
                     index: i,
                     branch_id,
                     status: ConditionStatus::Gap,
-                    interpretation: None,
-                    pair: None,
                     gap_closure: gap,
                 });
             }
         }
     }
 
-    let any_gap = conditions
-        .iter()
-        .any(|c| matches!(c.status, ConditionStatus::Gap | ConditionStatus::Dead));
-    let any_proved = conditions
-        .iter()
-        .any(|c| matches!(c.status, ConditionStatus::Proved));
-    let mut status = match (any_proved, any_gap) {
-        (true, false) => DecisionStatus::FullMcdc,
-        (true, true) => DecisionStatus::Partial,
-        (false, true) => DecisionStatus::NoWitness,
-        // A reached decision with zero conditions has nothing to prove;
-        // counting it as FullMcdc overstates coverage (soundness audit
-        // 2026-06). Report NoWitness so it never inflates the numerator.
-        (false, false) => DecisionStatus::NoWitness,
+    // Every branch condition has its pair of rows: what is left is the doubt
+    // about the source. #352 (G2) — with an unobserved trailing operand there is
+    // even a known condition without a pair, so that reason comes first.
+    let all_seen = !conditions.is_empty() && conditions.iter().all(ConditionVerdict::branch_seen);
+    let status_reason = match (all_seen, d.unobserved_tail_conditions) {
+        (false, _) => None,
+        (true, 0) => Some(NOT_VERIFIED_REASON.to_string()),
+        (true, _) => Some(UNOBSERVED_TAIL_REASON.to_string()),
     };
-    // #352 (G2) — an unobserved trailing operand has no condition and no
-    // proving pair, so the decision cannot be fully covered however clean
-    // the observed conditions look. Cap, with a machine-readable reason.
-    let status_reason =
-        if d.unobserved_tail_conditions > 0 && matches!(status, DecisionStatus::FullMcdc) {
-            status = DecisionStatus::Partial;
-            Some(UNOBSERVED_TAIL_REASON.to_string())
-        } else {
-            None
-        };
 
     // v0.13.0 — per-context drill-down. Filter rows by their
     // `inline_context` tag and re-run the kernel against each
@@ -964,8 +973,11 @@ fn analyse_decision(
     // breakdown by call site without losing the unified-Decision
     // headline shape.
     let per_context = derive_per_context(d, &conditions);
+    let outcome_note = outcomes_derived(&truth_table, d.unobserved_tail_conditions)
+        .then(|| OUTCOME_DERIVED.to_string());
     DecisionVerdict {
         status_reason,
+        outcome_note,
         unobserved_tail_conditions: d.unobserved_tail_conditions,
         id: d.id,
         source_file: d.source_file.clone(),
@@ -974,11 +986,10 @@ fn analyse_decision(
         inline_chain,
         conditions,
         truth_table,
-        status,
+        status: DecisionStatus::NoWitness,
         per_context,
         // Boolean (non-br_table) decisions don't carry the audit
-        // block — the per-condition MC/DC verdict above is the
-        // textbook proof. The audit layer is reserved for
+        // block. The audit layer is reserved for
         // switch-shape decisions where the source has no boolean
         // chain to find pairs over.
         br_table_audit: None,
@@ -1074,7 +1085,6 @@ fn derive_per_context(
         // input is &[DecisionRow], which we materialise by cloning.
         let ctx_rows: Vec<DecisionRow> = rows.iter().map(|r| (*r).clone()).collect();
         let mut conditions: Vec<ConditionVerdict> = Vec::with_capacity(n);
-        let mut proved_count: u32 = 0;
         let mut gap_count: u32 = 0;
         let mut dead_count: u32 = 0;
         for (idx, &branch_id) in d.condition_branch_ids.iter().enumerate() {
@@ -1090,25 +1100,21 @@ fn derive_per_context(
                     index: i,
                     branch_id,
                     status: ConditionStatus::Dead,
-                    interpretation: None,
-                    pair: None,
                     gap_closure: None,
                 });
                 dead_count = dead_count.saturating_add(1);
                 continue;
             }
             match find_independent_effect_pair(&ctx_rows, i, n) {
-                Some((r1, r2, interpretation)) => {
+                Some(_) => {
                     conditions.push(ConditionVerdict {
-                        reason: None,
+                        reason: Some(NOT_VERIFIED_REASON.to_string()),
                         index: i,
                         branch_id,
-                        status: ConditionStatus::Proved,
-                        interpretation: Some(interpretation),
-                        pair: Some([r1, r2]),
+                        status: ConditionStatus::Gap,
                         gap_closure: None,
                     });
-                    proved_count = proved_count.saturating_add(1);
+                    gap_count = gap_count.saturating_add(1);
                 }
                 None => {
                     let gap = recommend_gap_closure(&ctx_rows, i);
@@ -1117,26 +1123,11 @@ fn derive_per_context(
                         index: i,
                         branch_id,
                         status: ConditionStatus::Gap,
-                        interpretation: None,
-                        pair: None,
                         gap_closure: gap,
                     });
                     gap_count = gap_count.saturating_add(1);
                 }
             }
-        }
-        let any_gap = gap_count > 0 || dead_count > 0;
-        let mut status = match (proved_count > 0, any_gap) {
-            (true, false) => DecisionStatus::FullMcdc,
-            (true, true) => DecisionStatus::Partial,
-            (false, true) => DecisionStatus::NoWitness,
-            // Per-context bucket with zero conditions proves nothing;
-            // NoWitness, not a vacuous FullMcdc (soundness audit 2026-06).
-            (false, false) => DecisionStatus::NoWitness,
-        };
-        // #352 (G2): same cap as the headline verdict.
-        if d.unobserved_tail_conditions > 0 && matches!(status, DecisionStatus::FullMcdc) {
-            status = DecisionStatus::Partial;
         }
         let row_ids: Vec<u32> = ctx_rows.iter().map(|r| r.row_id).collect();
         // v0.16.0 — the bucket key is now the full chain
@@ -1167,8 +1158,9 @@ fn derive_per_context(
             inline_context,
             inline_chain,
             conditions,
-            status,
-            proved_conditions: proved_count,
+            status: DecisionStatus::NoWitness,
+            // Always 0 since v0.46.5. Kept for programs that read it.
+            proved_conditions: 0,
             gap_conditions: gap_count,
             dead_conditions: dead_count,
             row_ids,
@@ -1236,49 +1228,19 @@ fn derive_br_table_audit(d: &DecisionRecord) -> Option<BrTableAudit> {
             bits.push(BrTableBitVerdict {
                 bit,
                 status: BrTableBitStatus::Dead,
-                pair: None,
             });
             continue;
         }
-        // Find a pair (s, c) where the firing arm differs. That
-        // proves bit `bit` independently affected the routing.
-        let mut found_pair: Option<[u32; 2]> = None;
-        'outer: for s in &bit_set {
-            for c in &bit_clear {
-                if s.2 != c.2 {
-                    found_pair = Some([s.0, c.0]);
-                    break 'outer;
-                }
-            }
-        }
-        let (status, pair) = match found_pair {
-            Some(p) => (BrTableBitStatus::Proved, Some(p)),
-            None => (BrTableBitStatus::Gap, None),
-        };
-        bits.push(BrTableBitVerdict { bit, status, pair });
+        bits.push(BrTableBitVerdict {
+            bit,
+            status: BrTableBitStatus::Gap,
+        });
     }
 
-    // Roll up the per-bit verdicts to an aggregate audit status.
-    let any_proved = bits
-        .iter()
-        .any(|b| matches!(b.status, BrTableBitStatus::Proved));
-    let any_gap = bits
-        .iter()
-        .any(|b| matches!(b.status, BrTableBitStatus::Gap));
-    let status = match (any_proved, any_gap) {
-        (true, false) => BrTableAuditStatus::Proved,
-        (true, true) => BrTableAuditStatus::Partial,
-        (false, true) => BrTableAuditStatus::Gap,
-        // No proved-or-gap bits means every bit is Dead — the
-        // discriminant value never actually varied. Treat as gap
-        // (the test corpus is too narrow to reason about
-        // independent effect at all).
-        (false, false) => BrTableAuditStatus::Gap,
-    };
     Some(BrTableAudit {
         bit_width,
         bits,
-        status,
+        status: BrTableAuditStatus::Gap,
     })
 }
 
@@ -1299,14 +1261,12 @@ fn derive_br_table_audit(d: &DecisionRecord) -> Option<BrTableAudit> {
 ///    indices present in only one row to be compatible by definition).
 /// 4. Both rows have `outcome = Some(_)` and outcomes differ.
 ///
-/// Returns `(row_id_1, row_id_2, interpretation)`. Interpretation is
-/// `unique-cause` when both rows fully evaluate every condition (no
-/// missing indices), `masking` otherwise. Prefers `unique-cause` pairs.
+/// Returns the two row ids. Prefers pairs whose rows evaluate every condition.
 fn find_independent_effect_pair(
     rows: &[DecisionRow],
     target_idx: u32,
     total_conditions: usize,
-) -> Option<(u32, u32, String)> {
+) -> Option<(u32, u32)> {
     let kernel_rows: Vec<witness_mcdc_checker::Row> = rows
         .iter()
         .map(|r| witness_mcdc_checker::Row {
@@ -1316,11 +1276,69 @@ fn find_independent_effect_pair(
         })
         .collect();
     witness_mcdc_checker::find_independent_effect_pair(&kernel_rows, target_idx, total_conditions)
-        .map(|(a, b, interp)| (a, b, interp.to_string()))
+        .map(|(a, b, _)| (a, b))
+}
+
+/// First line of every report with a condition that isn't verified. The rows for
+/// its branch are there, but a compiler can merge conditions, and then the module
+/// has fewer than the source.
+pub const NOT_VERIFIED: &str = "NOT VERIFIED: witness shows which branches of your module the \
+     tests took, measured on an instrumented copy. It can't tell whether every condition in the \
+     source was shown. That has to be measured in the compiler, before it merges conditions.";
+
+/// Label of every outcome that witness worked out from the branches taken. The compiler
+/// often turns a comparison round, and then the derived outcome is wrong (#358).
+pub const OUTCOME_DERIVED: &str = "result as witness derived it from the branches; it can be wrong";
+
+/// `reason` of a condition whose branch has its pair of rows, and `status_reason` of a
+/// decision where that's true for all of them.
+pub const NOT_VERIFIED_REASON: &str = "not_verified";
+
+impl ConditionVerdict {
+    /// The branch of this condition has its pair of rows. Not a proof for the source.
+    #[must_use]
+    pub fn branch_seen(&self) -> bool {
+        self.reason.as_deref() == Some(NOT_VERIFIED_REASON)
+    }
+}
+
+impl DecisionVerdict {
+    /// Every branch of this decision has its pair of rows, as far as witness can see.
+    #[must_use]
+    pub fn all_branches_seen(&self) -> bool {
+        self.status_reason.as_deref() == Some(NOT_VERIFIED_REASON)
+    }
+
+    /// Reports v1 and v2 have no field for it, so this doesn't read `outcome_note`.
+    fn outcomes_derived(&self) -> bool {
+        outcomes_derived(&self.truth_table, self.unobserved_tail_conditions)
+    }
+}
+
+/// Only a decision with an unobserved last operand has its outcomes from the return
+/// value of the function. All others are derived from the branches.
+fn outcomes_derived(rows: &[RowView], unobserved_tail_conditions: u32) -> bool {
+    unobserved_tail_conditions == 0 && rows.iter().any(|r| r.outcome.is_some())
+}
+
+fn count_not_verified(decisions: &[DecisionVerdict]) -> usize {
+    let conditions = decisions.iter().flat_map(|d| &d.conditions);
+    conditions.filter(|c| c.branch_seen()).count()
 }
 
 /// #352 — `DecisionVerdict::status_reason` value for the unobserved-tail cap.
 pub const UNOBSERVED_TAIL_REASON: &str = "unobserved_tail_conditions";
+/// `status_reason` of a decision in a function of `TraceHealth::not_measured`.
+pub const NOT_MEASURED_REASON: &str = "not_measured";
+
+/// For the summary line, so that `1/1 full` doesn't pass for everything.
+pub(crate) fn not_measured_part(health: &TraceHealth) -> String {
+    match health.not_measured.len() {
+        0 => String::new(),
+        n => format!(" ({n} function(s) not measured)"),
+    }
+}
+
 /// #352 — `ConditionVerdict::reason` value when a would-be proving pair has
 /// a row whose decision outcome was not observed.
 pub const OUTCOME_UNVERIFIED_REASON: &str = "outcome_unverified";
@@ -1409,6 +1427,7 @@ mod tests {
         };
         let d = DecisionVerdict {
             status_reason: None,
+            outcome_note: None,
             unobserved_tail_conditions: 0,
             id: 9,
             // today's (wrong) attribution: the innermost leaf file.
@@ -1419,7 +1438,7 @@ mod tests {
             inline_chain: Some(vec![outer, inner]),
             conditions: vec![],
             truth_table: vec![],
-            status: DecisionStatus::Partial,
+            status: DecisionStatus::NoWitness,
             br_table_audit: None,
             per_context: vec![],
         };
@@ -1430,6 +1449,7 @@ mod tests {
         // With no chain, both fall back to source_file (nothing to attribute up).
         let d2 = DecisionVerdict {
             status_reason: None,
+            outcome_note: None,
             unobserved_tail_conditions: 0,
             inline_chain: None,
             ..d.clone()
@@ -1449,12 +1469,12 @@ mod tests {
     }
 
     /// Soundness audit (2026-06): a decision that was reached (has rows)
-    /// but carries ZERO conditions must not be reported as FullMcdc — a
+    /// but carries ZERO conditions must not count as shown — a
     /// vacuous decision counted in the "full MC/DC" numerator overstates
     /// coverage, the same failure class as the v0.33 br_table bug. It has
-    /// nothing to prove, so the honest status is NoWitness, not FullMcdc.
+    /// nothing to prove, so it is `no_witness` without a reason.
     #[test]
-    fn conditionless_reached_decision_is_not_full_mcdc() {
+    fn conditionless_reached_decision_shows_nothing() {
         let d = DecisionRecord {
             unobserved_tail_conditions: 0,
             id: 0,
@@ -1467,8 +1487,8 @@ mod tests {
         let report = McdcReport::from_record(&record_with_decision(d));
         let dec = report.decisions.first().expect("decision");
         assert!(
-            !matches!(dec.status, DecisionStatus::FullMcdc),
-            "a 0-condition decision must not be FullMcdc, got {:?}",
+            !dec.all_branches_seen(),
+            "a decision without conditions shows nothing, got {:?}",
             dec.status
         );
     }
@@ -1487,7 +1507,7 @@ mod tests {
     }
 
     #[test]
-    fn leap_year_full_mcdc() {
+    fn leap_year_shows_every_branch_and_is_not_verified() {
         // Decision: (c1 && c2) || c3
         // Rows from verdicts/leap_year/TRUTH-TABLE.md (4 rows, full MC/DC).
         let d = DecisionRecord {
@@ -1506,20 +1526,19 @@ mod tests {
         };
         let report = McdcReport::from_record(&record_with_decision(d));
         assert_eq!(report.overall.decisions_total, 1);
-        assert_eq!(report.overall.decisions_full_mcdc, 1);
+        assert_eq!(report.overall.decisions_full_mcdc, 0);
         assert_eq!(report.overall.conditions_total, 3);
-        assert_eq!(report.overall.conditions_proved, 3);
-        assert_eq!(report.overall.conditions_gap, 0);
+        assert_eq!(report.overall.conditions_proved, 0);
+        assert_eq!(report.overall.conditions_gap, 3);
         let v = &report.decisions[0];
-        assert!(matches!(v.status, DecisionStatus::FullMcdc));
+        assert!(v.all_branches_seen());
         for c in &v.conditions {
-            assert!(matches!(c.status, ConditionStatus::Proved));
-            assert!(c.pair.is_some());
+            assert!(c.branch_seen());
         }
     }
 
     #[test]
-    fn range_overlap_proves_with_two_pairs() {
+    fn range_overlap_shows_both_branches() {
         // Decision: c1 && c2 (range_overlap)
         let d = DecisionRecord {
             unobserved_tail_conditions: 0,
@@ -1535,7 +1554,8 @@ mod tests {
             ],
         };
         let report = McdcReport::from_record(&record_with_decision(d));
-        assert_eq!(report.overall.conditions_proved, 2);
+        assert!(report.decisions[0].all_branches_seen());
+        assert_eq!(report.overall.conditions_gap, 2);
     }
 
     #[test]
@@ -1555,8 +1575,11 @@ mod tests {
             ],
         };
         let report = McdcReport::from_record(&record_with_decision(d));
-        assert_eq!(report.overall.conditions_gap, 1);
+        assert_eq!(report.overall.conditions_gap, 3);
         let v = &report.decisions[0];
+        let seen: Vec<bool> = v.conditions.iter().map(|c| c.branch_seen()).collect();
+        assert_eq!(seen, [true, true, false]);
+        assert!(!v.all_branches_seen());
         let c3 = v.conditions.iter().find(|c| c.index == 2).unwrap();
         assert!(matches!(c3.status, ConditionStatus::Gap));
         let gap = c3.gap_closure.as_ref().unwrap();
@@ -1688,26 +1711,25 @@ mod tests {
         let audit = dec.br_table_audit.as_ref().expect("br_table_audit present");
         assert_eq!(audit.bit_width, 3, "discriminant 7 sets bit 2");
         assert!(
-            matches!(audit.status, BrTableAuditStatus::Proved),
-            "every bit should be proved with discriminants {{0,1,2,7}}: {audit:?}"
+            matches!(audit.status, BrTableAuditStatus::Gap),
+            "nothing is verified: {audit:?}"
         );
         for bit in &audit.bits {
             assert!(
-                matches!(bit.status, BrTableBitStatus::Proved),
-                "bit {} should be proved: {bit:?}",
+                matches!(bit.status, BrTableBitStatus::Gap),
+                "bit {} isn't verified: {bit:?}",
                 bit.bit
             );
-            assert!(bit.pair.is_some(), "bit {} missing pair", bit.bit);
         }
     }
 
     /// v0.33 (DEC-041) — soundness oracle. Both arms of a 2-way
     /// br_table are hit, but the rows carry NO `raw_brvals`, so the
     /// bit-level audit cannot run (None). The pre-v0.33 verdict marked
-    /// each arm Proved (hits>0) and the decision FullMcdc when no arm
+    /// each arm "proved" (hits>0) and the decision "full" when no arm
     /// was Dead — claiming full MC/DC with zero independent-effect
     /// evidence. The verdict must follow the audit: with no audit there
-    /// is no proof, so the decision must NOT be FullMcdc.
+    /// is no pair, so the decision doesn't get the marker.
     #[test]
     fn br_table_all_arms_hit_without_audit_is_not_full_mcdc() {
         let mut rows: Vec<DecisionRow> = Vec::new();
@@ -1762,8 +1784,8 @@ mod tests {
             dec.br_table_audit
         );
         assert!(
-            !matches!(dec.status, DecisionStatus::FullMcdc),
-            "both arms hit but no bit-audit proof — must not be FullMcdc, got {:?}",
+            !dec.all_branches_seen(),
+            "both arms hit but no bit-audit — must not be marked, got {:?}",
             dec.status
         );
     }
@@ -1939,7 +1961,7 @@ mod tests {
             ],
         };
         let report =
-            McdcReport::from_record_with_schema(&record_with_decision(d), McdcSchemaVersion::V2);
+            McdcReport::from_record_with_schema(&record_with_decision(d), McdcSchemaVersion::V3);
         let dec = report.decisions.first().expect("decision");
         assert_eq!(
             dec.per_context.len(),
@@ -1957,22 +1979,27 @@ mod tests {
             .iter()
             .find(|p| p.inline_context.call_line == 10)
             .expect("ctx_b present");
-        // ctx_a has rows 0, 1, 2 — both conditions proved.
+        // ctx_a has rows 0, 1, 2 — a pair for both branches.
         assert_eq!(ctx_a_view.row_ids, vec![0, 1, 2]);
         assert!(
-            matches!(ctx_a_view.status, DecisionStatus::FullMcdc),
-            "ctx_a should be FullMcdc; got {:?}, conditions={:?}",
-            ctx_a_view.status,
+            ctx_a_view
+                .conditions
+                .iter()
+                .all(ConditionVerdict::branch_seen),
+            "ctx_a shows both branches: {:?}",
             ctx_a_view.conditions
         );
-        assert_eq!(ctx_a_view.proved_conditions, 2);
+        assert_eq!(
+            (ctx_a_view.proved_conditions, ctx_a_view.gap_conditions),
+            (0, 2)
+        );
         // ctx_b has rows 3, 4 — c0 proves, c1 has no pair (only one
         // row evaluates c1).
         assert_eq!(ctx_b_view.row_ids, vec![3, 4]);
         assert!(
-            matches!(ctx_b_view.status, DecisionStatus::Partial),
-            "ctx_b should be Partial (c0 proved, c1 gap); got {:?}",
-            ctx_b_view.status
+            ctx_b_view.conditions[0].branch_seen() && !ctx_b_view.conditions[1].branch_seen(),
+            "ctx_b shows only c0: {:?}",
+            ctx_b_view.conditions
         );
     }
 
@@ -2195,11 +2222,10 @@ mod tests {
         assert!(text.contains("truth table"));
     }
 
-    // #352 (G2) — a decision whose pairs are all valid is still capped at
-    // Partial when it carries an unobserved trailing operand, and the
-    // cap is machine-readable. v1/v2 envelopes drop the new fields.
+    // #352 (G2) — with an unobserved trailing operand, that is the reason of
+    // the decision, however complete its pairs are. v1/v2 envelopes drop the new fields.
     #[test]
-    fn unobserved_tail_caps_full_mcdc_at_partial() {
+    fn an_unobserved_tail_is_the_reason_of_the_decision() {
         let mk = |tail: u32| DecisionRecord {
             unobserved_tail_conditions: tail,
             id: 0,
@@ -2214,14 +2240,10 @@ mod tests {
             ],
         };
         let free = McdcReport::from_record(&record_with_decision(mk(0)));
-        assert!(matches!(free.decisions[0].status, DecisionStatus::FullMcdc));
-        assert!(free.decisions[0].status_reason.is_none());
+        assert!(free.decisions[0].all_branches_seen());
 
         let capped = McdcReport::from_record(&record_with_decision(mk(1)));
-        assert!(matches!(
-            capped.decisions[0].status,
-            DecisionStatus::Partial
-        ));
+        assert!(!capped.decisions[0].all_branches_seen());
         assert_eq!(
             capped.decisions[0].status_reason.as_deref(),
             Some(UNOBSERVED_TAIL_REASON)
@@ -2233,8 +2255,10 @@ mod tests {
             &record_with_decision(mk(1)),
             McdcSchemaVersion::V2,
         );
-        assert!(matches!(v2.decisions[0].status, DecisionStatus::Partial));
-        assert!(v2.decisions[0].status_reason.is_none());
+        assert!(matches!(v2.decisions[0].status, DecisionStatus::NoWitness));
+        assert!(v2.not_verified.is_none());
+        let v2 = v2.decisions[0].conditions.iter();
+        assert!(v2.clone().all(|c| c.reason.is_none()));
     }
 
     // #352 (G1) — a pair whose rows lack an observed outcome never proves a
@@ -2257,9 +2281,6 @@ mod tests {
         let c = &report.decisions[0].conditions[0];
         assert!(matches!(c.status, ConditionStatus::Gap));
         assert_eq!(c.reason.as_deref(), Some(OUTCOME_UNVERIFIED_REASON));
-        assert!(!matches!(
-            report.decisions[0].status,
-            DecisionStatus::FullMcdc
-        ));
+        assert!(!report.decisions[0].all_branches_seen());
     }
 }

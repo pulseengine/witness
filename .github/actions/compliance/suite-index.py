@@ -6,13 +6,12 @@ The compliance bundle ships a SUMMARY.txt scoreboard plus per-verdict
 directories with report.txt + report.json + manifest.json + signed
 envelopes. v0.8.2 adds an HTML index that:
 
-- renders the scoreboard with proved/gap/dead/full columns + a TOTAL
+- renders the scoreboard with gap/not verified/dead columns + a TOTAL
   row
 - links each verdict's report.txt + report.json + signed envelope
 - inlines the verdict's source_file → decisions distribution
   (per-source-file rollup) when report.json provides it
-- shows headline numbers up front: proved across the suite, full-
-  MC/DC count, dead count, signed-or-not flag
+- shows headline numbers up front: gaps, not verified ones, decisions
 
 Usage:
     suite-index.py <verdict-evidence-dir> <output-html>
@@ -100,12 +99,16 @@ def load_report(p: Path):
     return None
 
 
-def cls_for(full: int, total: int) -> str:
-    if total == 0:
-        return "none"
-    if full == total:
-        return "full"
-    return "partial"
+def count_not_verified(report):
+    """Conditions whose gap has the reason `not_verified`. A report up to v0.46.4 says "proved"
+    instead; that counts as a gap here (see also conditions_gap below). A new report in v1 or
+    v2 can't carry the reason, so there it's unknown."""
+    o = report.get("overall") or {}
+    if (str(report.get("schema")).endswith(("/v1", "/v2"))
+            and o.get("conditions_gap") and not o.get("conditions_proved")):
+        return "unknown"
+    return sum(c.get("status") == "proved" or c.get("reason") == "not_verified"
+               for d in report.get("decisions", []) for c in d.get("conditions", []))
 
 
 def main():
@@ -132,7 +135,7 @@ def main():
             label = first.split("—", 1)[1].strip()
 
     rows = []
-    total_branches = total_decisions = total_full = total_proved = total_gap = total_dead = 0
+    total_branches = total_decisions = total_not_verified = total_gap = total_dead = 0
     for d in verdict_dirs:
         report = load_report(d / "report.json")
         if report is None:
@@ -140,9 +143,8 @@ def main():
             continue
         o = report.get("overall", {})
         decisions = o.get("decisions_total", 0)
-        full = o.get("decisions_full_mcdc", 0)
-        proved = o.get("conditions_proved", 0)
-        gap = o.get("conditions_gap", 0)
+        not_verified = count_not_verified(report)
+        gap = (o.get("conditions_gap") or 0) + (o.get("conditions_proved") or 0)
         dead = o.get("conditions_dead", 0)
 
         # branches from manifest
@@ -154,8 +156,7 @@ def main():
         rows.append((d.name, {
             "branches": branches,
             "decisions": decisions,
-            "full": full,
-            "proved": proved,
+            "not_verified": not_verified,
             "gap": gap,
             "dead": dead,
             "signed": signed,
@@ -165,8 +166,10 @@ def main():
         }))
         total_branches += branches
         total_decisions += decisions
-        total_full += full
-        total_proved += proved
+        if "unknown" in (not_verified, total_not_verified):
+            total_not_verified = "unknown"
+        else:
+            total_not_verified += not_verified
         total_gap += gap
         total_dead += dead
 
@@ -174,8 +177,8 @@ def main():
 
     # Headline cards.
     out.append('<div class="headline">')
-    out.append(f'<div><strong>{total_proved}</strong><small>conditions proved</small></div>')
-    out.append(f'<div><strong>{total_full}</strong><small>full MC/DC decisions</small></div>')
+    out.append(f'<div><strong>{total_gap}</strong><small>conditions with a gap</small></div>')
+    out.append(f'<div><strong>{total_not_verified}</strong><small>of these not verified</small></div>')
     out.append(f'<div><strong>{total_decisions}</strong><small>decisions total</small></div>')
     out.append(f'<div><strong>{total_branches}</strong><small>br_ifs instrumented</small></div>')
     out.append(f'<div><strong>{len(verdict_dirs)}</strong><small>verdicts</small></div>')
@@ -189,18 +192,17 @@ def main():
 
     # Scoreboard.
     out.append('<h2>Scoreboard</h2>')
+    out.append('<p>Not verified: the tests took the branch both ways, but witness can\'t tell whether every condition in the source was shown. It counts as a gap.</p>')
     out.append('<table><thead><tr>'
                '<th>verdict</th><th class=num>branches</th>'
-               '<th class=num>decisions</th><th class=num>full MC/DC</th>'
-               '<th class=num>proved</th><th class=num>gap</th>'
+               '<th class=num>decisions</th>'
+               '<th class=num>gap</th><th class=num>not verified</th>'
                '<th class=num>dead</th><th>signed</th><th>report</th></tr></thead><tbody>')
     for name, data in rows:
         if data is None:
             out.append(f'<tr><td><code>{escape(name)}</code></td>'
-                       '<td colspan="8" class=fail>build failed</td></tr>')
+                       '<td colspan="7" class=fail>build failed</td></tr>')
             continue
-        cls = cls_for(data["full"], data["decisions"])
-        full_str = f'<span class="{cls}">{data["full"]}/{data["decisions"]}</span>'
         signed_str = '<span class="full">yes</span>' if data["signed"] else '<span class="none">—</span>'
         report_links = []
         if data["report_text"]:
@@ -214,9 +216,8 @@ def main():
             f'<td><code>{escape(name)}</code></td>'
             f'<td class=num>{data["branches"]}</td>'
             f'<td class=num>{data["decisions"]}</td>'
-            f'<td class=num>{full_str}</td>'
-            f'<td class=num>{data["proved"]}</td>'
             f'<td class=num>{data["gap"]}</td>'
+            f'<td class=num>{data["not_verified"]}</td>'
             f'<td class=num>{data["dead"]}</td>'
             f'<td>{signed_str}</td>'
             f'<td>{" / ".join(report_links)}</td>'
@@ -228,9 +229,8 @@ def main():
         '<td>TOTAL</td>'
         f'<td class=num>{total_branches}</td>'
         f'<td class=num>{total_decisions}</td>'
-        f'<td class=num>{total_full}/{total_decisions}</td>'
-        f'<td class=num>{total_proved}</td>'
         f'<td class=num>{total_gap}</td>'
+        f'<td class=num>{total_not_verified}</td>'
         f'<td class=num>{total_dead}</td>'
         '<td></td><td></td>'
         '</tr>'
@@ -243,8 +243,8 @@ def main():
         if data is None:
             continue
         out.append(f'<details><summary><code>{escape(name)}</code> — '
-                   f'{data["full"]}/{data["decisions"]} full MC/DC, '
-                   f'{data["proved"]} proved, {data["gap"]} gap, {data["dead"]} dead</summary>')
+                   f'{data["decisions"]} decisions, {data["gap"]} gap '
+                   f'({data["not_verified"]} not verified), {data["dead"]} dead</summary>')
         report_txt = bundle_dir / name / "report.txt"
         if report_txt.is_file():
             try:

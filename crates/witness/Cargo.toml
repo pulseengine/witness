@@ -7,7 +7,7 @@
 # nor the installed `witness` command changes — only the crates.io
 # package identity. See DEC-034.
 name = "witness-mcdc"
-description = "MC/DC-style branch coverage CLI for WebAssembly components."
+description = "Branch coverage for WebAssembly, with a truth table for every decision."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -41,7 +41,7 @@ name = "cargo-witness"
 path = "src/bin/cargo-witness.rs"
 
 [dependencies]
-witness-mcdc-core = { path = "../witness-core", version = "0.46.4" }
+witness-mcdc-core = { path = "../witness-core", version = "0.46.5" }
 walrus = { workspace = true }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }

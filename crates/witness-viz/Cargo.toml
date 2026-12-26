@@ -3,12 +3,12 @@
 # (witness_viz) and `[[bin]] name` (witness-viz) below are unchanged,
 # so neither code nor the installed command moves.
 name = "witness-mcdc-viz"
-version = "0.46.4"
+version = "0.46.5"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/pulseengine/witness"
-description = "HTMX-powered MC/DC truth-table visualiser for witness compliance bundles"
+description = "Dashboard for witness reports: branches taken, truth tables and gaps"
 build = "build.rs"
 
 # Standalone workspace — see crates/witness-component/Cargo.toml for the
@@ -27,7 +27,6 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.7", features = ["cors", "trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

@@ -9,8 +9,9 @@ test.describe("api /api/v1/*", () => {
   test("/api/v1/summary returns expected keys @smoke", async ({ request }) => {
     const summary = await getJson<SummaryPayload>(request, "/api/v1/summary");
     expect(summary).toHaveProperty("decisions_total");
-    expect(summary).toHaveProperty("decisions_full_mcdc");
-    expect(summary).toHaveProperty("conditions_proved");
+    expect(summary.decisions_full_mcdc).toBe(0);
+    expect(summary.conditions_proved).toBe(0);
+    expect(summary.conditions_not_verified).toBeGreaterThan(0);
     expect(summary).toHaveProperty("verdicts");
   });
 
@@ -40,14 +41,14 @@ test.describe("api /api/v1/*", () => {
     expect(list.length).toBe(summary.verdicts);
   });
 
-  test("/api/v1/verdict/triangle decisions[0].status === full_mcdc", async ({
+  test("/api/v1/verdict/triangle decisions[0].status === no_witness", async ({
     request,
   }) => {
     const verdict = await getJson<{
       decisions: { id: number; status: string }[];
     }>(request, "/api/v1/verdict/triangle");
     expect(verdict.decisions.length).toBeGreaterThan(0);
-    expect(verdict.decisions[0].status).toBe("full_mcdc");
+    expect(verdict.decisions[0].status).toBe("no_witness");
   });
 
   test("/api/v1/decision/triangle/0 has truth_table with 4 rows", async ({

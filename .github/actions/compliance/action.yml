@@ -181,8 +181,8 @@ runs:
             <name>/instrumented.wasm     post-instrumentation Wasm
             <name>/manifest.json         branches + reconstructed decisions
             <name>/run.json              per-row condition vectors (v3 schema)
-            <name>/report.txt            MC/DC truth tables + verdicts (text)
-            <name>/report.json           MC/DC report (JSON, schema v1)
+            <name>/report.txt            truth tables + gaps (text)
+            <name>/report.json           truth tables + gaps (JSON)
             <name>/predicate.json        in-toto Statement (unsigned)
             <name>/signed.dsse.json      DSSE-signed envelope (v0.6.4+)
             <name>/lcov.info, overview.txt  LCOV (when DWARF surfaces)
@@ -195,7 +195,7 @@ runs:
         Schemas:
           https://pulseengine.eu/witness-coverage/v1            (predicate)
           https://pulseengine.eu/witness-rivet-evidence/v1     (rivet evidence)
-          https://pulseengine.eu/witness-mcdc/v1               (MC/DC report)
+          https://pulseengine.eu/witness-mcdc/v1               (truth-table report)
           https://pulseengine.eu/witness-trace-matrix/v1       (V-model matrix)
         EOF
 

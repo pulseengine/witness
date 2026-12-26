@@ -189,6 +189,9 @@ mod tests {
             witness_version: "test".to_string(),
             module_source: "x.wasm".to_string(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: crate::instrument::TRACE_FORMAT,
             branches: vec![
                 BranchEntry {
                     id: 0,

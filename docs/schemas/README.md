@@ -12,7 +12,7 @@ All schemas use **JSON Schema draft 2020-12**.
 
 | Schema URL | File | Purpose |
 |---|---|---|
-| `https://pulseengine.eu/witness-mcdc/v1` | [`witness-mcdc-v1.json`](witness-mcdc-v1.json) | MC/DC report — per-decision truth tables, condition verdicts (proved / gap / dead), independent-effect pair interpretations (`unique-cause` / `masking` / `br-table-arm`), gap-closure recommendations, and `trace_health`. The signed `report.json` shipped with every verdict. |
+| `https://pulseengine.eu/witness-mcdc/v1` | [`witness-mcdc-v1.json`](witness-mcdc-v1.json) | Truth-table report: rows per decision, the status of every condition, what is missing, and `trace_health`. Since v0.46.5 witness writes only `gap` and `dead`, never `proved`; the schema still allows `proved` and its interpretations for older reports. The signed `report.json` shipped with every verdict. |
 | `https://pulseengine.eu/witness-coverage/v1` | [`witness-coverage-v1.json`](witness-coverage-v1.json) | in-toto Statement v1.0 carrying a witness branch-coverage predicate. Emitted by `witness predicate`; sigil signs it as a DSSE envelope. Subject 0 is the instrumented Wasm; subject 1 (when present) is the pre-instrumentation module. |
 | `https://pulseengine.eu/witness-rivet-evidence/v1` | [`witness-rivet-evidence-v1.json`](witness-rivet-evidence-v1.json) | Rivet-shape coverage evidence. Emitted by `witness rivet-evidence` when a requirement-mapping YAML is supplied; rivet's `CoverageStore` consumer ingests it directly. |
 | `https://pulseengine.eu/witness-trace-matrix/v1` | [`witness-trace-matrix-v1.json`](witness-trace-matrix-v1.json) | V-model traceability matrix linking requirements through features, design decisions, and verdict suites. Emitted by `.github/actions/compliance/trace-matrix.py` for the release compliance bundle. |
@@ -21,7 +21,7 @@ All schemas use **JSON Schema draft 2020-12**.
 
 Each schema validates the corresponding witness artefact byte-for-byte.
 
-### MC/DC report (`report.json`)
+### Truth-table report (`report.json`)
 
 ```sh
 curl -fsSL https://pulseengine.eu/witness-mcdc/v1 -o /tmp/witness-mcdc-v1.json && \

@@ -21,6 +21,16 @@ use std::path::Path;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Report {
+    /// REQ-079 — set, and first in every format, when part of the run is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+    /// REQ-079 — set when the report says nothing about the tests: why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nothing_measured: Option<String>,
+    /// Set when some functions have branches that are not counted here, or
+    /// decisions without a result: which ones and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_measured: Option<String>,
     pub schema_version: String,
     pub witness_version: String,
     pub module: String,
@@ -99,6 +109,13 @@ impl Report {
         uncovered.sort_by_key(|u| (u.function_index, u.instr_index, u.branch_id));
 
         Report {
+            incomplete: record.trace_health.incomplete(),
+            not_measured: record.trace_health.not_measured_line(),
+            nothing_measured: if record.branches.is_empty() {
+                Some(crate::measured::no_branches())
+            } else {
+                record.nothing_called()
+            },
             schema_version: record.schema_version.clone(),
             witness_version: env!("CARGO_PKG_VERSION").to_string(),
             module: record.module_path.clone(),
@@ -111,11 +128,20 @@ impl Report {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+        for why in [&self.incomplete, &self.not_measured, &self.nothing_measured]
+            .into_iter()
+            .flatten()
+        {
+            out.push_str(&format!("{why}\n"));
+        }
         out.push_str(&format!("module: {}\n", self.module));
         // #177: the default output is branches-*reached* (≥1 hit), NOT MC/DC and
         // NOT both-outcome branch coverage. Labelling it `coverage:` led a user to
         // nearly publish a false DO-178C claim (30.6% reached vs 3/22 full MC/DC).
         // Name it for what it is and point at the MC/DC verdict.
+        if self.nothing_measured.is_some() || self.total_branches == 0 {
+            return out;
+        }
         out.push_str(&format!(
             "branches reached: {}/{} ({:.1}%) — reached at least once, NOT MC/DC. \
              Run `--format mcdc-rollup` for the MC/DC verdict.\n",
@@ -162,8 +188,8 @@ impl Report {
         // the tool is `witness-mcdc`; its default output must not be mistaken for
         // the MC/DC result.
         out.push_str(
-            "\nnote: branches-reached is not MC/DC. `witness report --format mcdc-rollup` \
-             gives the per-decision MC/DC verdict (proved / gap / dead) with gap-closing hints.\n",
+            "\nnote: branches-reached is not MC/DC. `witness report --format mcdc` shows the truth \
+             table of each decision and its gaps, `--format mcdc-rollup` the gaps per file.\n",
         );
         out
     }

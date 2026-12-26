@@ -7,6 +7,7 @@
 pub mod api;
 pub mod data;
 pub mod export;
+pub mod hosts;
 pub mod js;
 pub mod layout;
 pub mod mcp;
@@ -17,16 +18,17 @@ pub mod state;
 pub mod styles;
 pub mod views;
 
+pub use hosts::AllowedHosts;
 pub use state::AppState;
 
 use axum::Router;
 use axum::http::{HeaderValue, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use tower_http::cors::CorsLayer;
 
-/// Build the Axum router with all routes wired up against `state`.
-pub fn router(state: AppState) -> Router {
+/// Build the Axum router with all routes wired up against `state`. Requests that aren't
+/// addressed to one of `hosts` are refused, and no other web page gets permission to read.
+pub fn router(state: AppState, hosts: AllowedHosts) -> Router {
     Router::new()
         .route("/", get(views::index))
         .route("/verdict/{name}", get(views::verdict))
@@ -50,7 +52,7 @@ pub fn router(state: AppState) -> Router {
         .route("/mcp", post(mcp::handler))
         .route("/assets/htmx.min.js", get(htmx_asset))
         .route("/assets/styles.css", get(styles_asset))
-        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn_with_state(hosts, hosts::check))
         .with_state(state)
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "witness-component"
-description = "witness — MC/DC reporter as a Wasm Component (wasm32-wasip2). Exposes the v0.7 reporter via a WIT interface so downstream consumers can compose or invoke without rebuilding the workspace."
+description = "witness — branch coverage reporter as a Wasm Component (wasm32-wasip2). Exposes the reporter via a WIT interface so downstream consumers can compose or invoke without rebuilding the workspace."
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.91"

@@ -44,11 +44,11 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use walrus::ir::{
     BinaryOp, Binop, BrIf, Const, GlobalGet, GlobalSet, IfElse, Instr, InstrSeqId, InstrSeqType,
-    LoadKind, LocalGet, LocalTee, MemArg, Store, StoreKind, Unreachable, Value,
+    LoadKind, LocalGet, LocalTee, MemArg, Store, StoreKind, Value,
 };
 use walrus::{
     ConstExpr, ExportItem, FunctionBuilder, FunctionId, GlobalId, LocalId, MemoryId, Module,
@@ -122,8 +122,9 @@ pub const ROW_RESET_EXPORT: &str = "__witness_row_reset";
 /// Memory layout:
 ///   offset 0:    u32 cursor (next write offset, in bytes)
 ///   offset 4:    u32 capacity (in bytes; runner can read to know when overflow looms)
-///   offset 8:    u32 overflow_flag (set by the writer when records would exceed capacity)
-///   offset 12:   u32 reserved
+///   offset 8:    u32 overflow_flag (set by the writer when a record did not fit)
+///   offset 12:   u32 [`TRACE_FORMAT`] << 24 | lost records (0 up to v0.46.4, whose
+///                 writer trapped instead)
 ///   offset 16+:  records
 ///
 /// Each record (4 bytes, little-endian):
@@ -133,12 +134,23 @@ pub const ROW_RESET_EXPORT: &str = "__witness_row_reset";
 ///   byte  3:     u8 record_kind (0 = condition, 1 = row-marker, 2 = decision-outcome)
 pub const TRACE_MEMORY_EXPORT: &str = "__witness_trace";
 
-/// Trace memory header size in bytes (cursor + capacity + overflow + reserved).
+/// Trace memory header size in bytes (cursor + capacity + overflow + lost).
 pub const TRACE_HEADER_BYTES: u32 = 16;
 
 /// Trace record size in bytes. Power of two so cursor advance is a
 /// single `i32.add 4`.
 pub const TRACE_RECORD_BYTES: u32 = 4;
+/// Format of the trace records and markers an instrumented module writes.
+/// 1 since v0.46.5: every value is 0 or 1, and the end markers exist. Absent
+/// (0) up to v0.46.4, whose modules could record a condition wrongly.
+pub const TRACE_FORMAT: u32 = 1;
+/// The bits of the header's last word that count the lost records. The count
+/// stops at this value.
+pub const TRACE_LOST_MASK: u32 = 0x00FF_FFFF;
+/// The last branch or function a trace record can name: it has 16 bits for it.
+pub const TRACE_MAX_ID: u32 = 0xFFFF;
+/// Global that counts the injected end-of-export traps (component backend only).
+pub const RETURNED_EXPORT: &str = "__witness_returned";
 
 /// Default trace memory size in pages (1 page = 64 KiB). 16 pages =
 /// 1 MiB = 262128 records max (after subtracting the 16-byte header
@@ -436,6 +448,22 @@ pub struct Manifest {
     /// case) is skipped; pre-v0.43 manifests deserialise unchanged.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub clamped_branches: u32,
+
+    /// REQ-079 — functions (local index) that write a trace record on every
+    /// return. If one of them started a decision and the record is missing, the
+    /// call was aborted. Empty in manifests up to v0.46.4.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub returns_recorded: BTreeSet<u32>,
+
+    /// [`TRACE_FORMAT`] of the module next to this manifest; 0 up to v0.46.4.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub trace_format: u32,
+
+    /// Functions (local index, name) with branches that are not in `branches`:
+    /// those inside a `try` or `try_table` body, and `br_on_null` and its kin.
+    /// A decision of such a function can lack a condition, so it gets no rows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_branches: BTreeMap<u32, String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -446,7 +474,94 @@ fn is_attribution_none(s: &crate::decisions::AttributionSource) -> bool {
     matches!(s, crate::decisions::AttributionSource::None)
 }
 
+/// Functions with more branches than `entries` lists for them.
+fn functions_with_hidden_branches(
+    in_code: Vec<(String, usize)>,
+    entries: &[BranchEntry],
+) -> BTreeMap<u32, String> {
+    let mut listed: HashMap<u32, usize> = HashMap::new();
+    for e in entries {
+        let n = listed.entry(e.function_index).or_default();
+        *n = n.saturating_add(1);
+    }
+    in_code
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| (u32::try_from(i).unwrap_or(u32::MAX), f))
+        .filter(|(i, (_, n))| *n > listed.get(i).copied().unwrap_or(0))
+        .map(|(i, (name, _))| (i, name))
+        .collect()
+}
+
+/// Name and number of branches of every local function, whatever they are nested
+/// in, counted the way `branches` lists them.
+fn count_all_branches(module: &Module) -> Vec<(String, usize)> {
+    struct Count(usize);
+    impl<'a> walrus::ir::Visitor<'a> for Count {
+        fn visit_instr(&mut self, instr: &'a Instr, _: &'a walrus::ir::InstrLocId) {
+            // SAFETY-REVIEW: every other instruction has one way on, or traps.
+            #[allow(clippy::wildcard_enum_match_arm)]
+            let n = match instr {
+                Instr::BrIf(_)
+                | Instr::BrOnNull(_)
+                | Instr::BrOnNonNull(_)
+                | Instr::BrOnCast(_)
+                | Instr::BrOnCastFail(_) => 1,
+                Instr::IfElse(_) => 2,
+                Instr::BrTable(b) => b.blocks.len().saturating_add(1),
+                _ => 0,
+            };
+            self.0 = self.0.saturating_add(n);
+        }
+    }
+    module
+        .funcs
+        .iter_local()
+        .enumerate()
+        .map(|(i, (id, func))| {
+            let mut count = Count(0);
+            walrus::ir::dfs_in_order(&mut count, func, func.entry_block());
+            let name = module.funcs.get(id).name.as_deref();
+            let name = name.map_or_else(|| format!("function {i}"), crate::demangle::demangle);
+            (name, count.0)
+        })
+        .collect()
+}
+
 impl Manifest {
+    /// Whether the rows of this decision can be trusted: every branch fits into a
+    /// trace record, and its function has no branch that is not listed.
+    pub fn is_measured(&self, d: &Decision) -> bool {
+        d.can_be_traced()
+            && (self.hidden_branches.is_empty()
+                || !self.branches.iter().any(|b| {
+                    d.conditions.contains(&b.id)
+                        && self.hidden_branches.contains_key(&b.function_index)
+                }))
+    }
+
+    /// Functions with decisions that get no rows: local index, name and reason.
+    pub fn not_measured(&self) -> BTreeMap<u32, String> {
+        let mut out: BTreeMap<u32, String> = BTreeMap::new();
+        for d in self.decisions.iter().filter(|d| !d.can_be_traced()) {
+            let first = d.conditions.first();
+            if let Some(b) = self.branches.iter().find(|b| Some(&b.id) == first) {
+                let name = b.display_name().unwrap_or("(anon)");
+                out.insert(
+                    b.function_index,
+                    format!("{name} (branch number above 65,535)"),
+                );
+            }
+        }
+        for (i, name) in &self.hidden_branches {
+            out.insert(
+                *i,
+                format!("{name} (branches inside try or try_table, or br_on_*, aren't measured)"),
+            );
+        }
+        out
+    }
+
     pub fn path_for(output: &Path) -> PathBuf {
         let mut os = output.as_os_str().to_os_string();
         os.push(".witness.json");
@@ -466,12 +581,20 @@ impl Manifest {
     /// healthy. The CLI renders each into a user-facing warning; keeping the
     /// detection here makes it unit-testable.
     pub fn warnings(&self) -> Vec<ManifestWarning> {
+        let mut w = Vec::new();
+        if !self.hidden_branches.is_empty() {
+            w.push(ManifestWarning::HiddenBranches {
+                functions: self.hidden_branches.values().cloned().collect(),
+            });
+        }
         if self.branches.is_empty() {
             // The other conditions are moot with no branches; the profile-strip
-            // hint is the actionable one.
-            return vec![ManifestWarning::NoBranches];
+            // hint is the actionable one, unless the branches are only hidden.
+            if w.is_empty() {
+                w.push(ManifestWarning::NoBranches);
+            }
+            return w;
         }
-        let mut w = Vec::new();
         // No name section: every function is `(anon)`, so gap rows can't be
         // triaged. `meld fuse` drops it without `--preserve-names`.
         if self.branches.iter().all(|b| b.function_name.is_none()) {
@@ -506,13 +629,17 @@ impl Manifest {
                 count: self.clamped_branches,
             });
         }
+        let count = self.decisions.iter().filter(|d| !d.can_be_traced()).count();
+        if count > 0 {
+            w.push(ManifestWarning::DecisionsNotTraced { count });
+        }
         w
     }
 }
 
 /// A silent-degradation condition on an instrumented manifest (#178): output that
 /// looks fine and exits 0 but is quietly unusable for an MC/DC argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestWarning {
     /// No branches at all — usually the build profile dead-stripped them.
     NoBranches,
@@ -526,6 +653,19 @@ pub enum ManifestWarning {
     /// `source_file`/`source_line` is unreliable. Usually an offset-domain
     /// mismatch between the instrumented module and its DWARF (gale #179).
     BranchesOutsideLineTable { count: u32 },
+    /// `count` decisions have a branch above [`TRACE_MAX_ID`]; their conditions
+    /// are not recorded, only the branch counts.
+    DecisionsNotTraced { count: usize },
+    /// These functions have branches that witness doesn't measure; their
+    /// decisions get no MC/DC result.
+    HiddenBranches { functions: Vec<String> },
+}
+
+impl Decision {
+    /// Every branch of this decision fits into a trace record.
+    pub fn can_be_traced(&self) -> bool {
+        self.conditions.iter().all(|id| *id <= TRACE_MAX_ID)
+    }
 }
 
 /// Locate a V3 source-map for `input` and return its bytes if any.
@@ -760,13 +900,25 @@ fn splice_core_into_component(
 /// yields no trap, hence no readback; this injection is what closes that
 /// gap. Destroys normal returns, so it is only applied on the path that
 /// runs under the coredump backend, never for the embedded/kiln runs.
+///
+/// Before the trap the global [`RETURNED_EXPORT`] goes up by one, so that the
+/// backend can tell this trap from one of the program's own (REQ-079).
+/// The canonical-ABI helpers and `_initialize` are not user exports, and the
+/// host calls them in the middle of a run; they keep returning.
 fn append_export_traps(module: &mut Module) {
+    let ends = module
+        .globals
+        .add_local(ValType::I32, true, false, ConstExpr::Value(Value::I32(0)));
+    module.exports.add(RETURNED_EXPORT, ends);
     let targets: Vec<FunctionId> = module
         .exports
         .iter()
         .filter_map(|e| {
             if let ExportItem::Function(fid) = e.item {
-                (!e.name.starts_with("__witness_")).then_some(fid)
+                let helper = ["__witness_", "cabi_"]
+                    .iter()
+                    .any(|p| e.name.starts_with(p));
+                (!helper && e.name != "_initialize").then_some(fid)
             } else {
                 None
             }
@@ -774,10 +926,13 @@ fn append_export_traps(module: &mut Module) {
         .collect();
     for fid in targets {
         if let walrus::FunctionKind::Local(lf) = &mut module.funcs.get_mut(fid).kind {
-            let entry = lf.entry_block();
-            lf.block_mut(entry)
-                .instrs
-                .push((Instr::Unreachable(Unreachable {}), Default::default()));
+            lf.builder_mut()
+                .func_body()
+                .global_get(ends)
+                .i32_const(1)
+                .binop(BinaryOp::I32Add)
+                .global_set(ends)
+                .unreachable();
         }
     }
 }
@@ -853,7 +1008,9 @@ fn instrument_file_impl(input: &Path, output: &Path, in_place: bool) -> Result<(
         source,
     })?;
 
+    let in_code = count_all_branches(&module);
     let entries = instrument_module(&mut module, input.to_string_lossy().as_ref())?;
+    let hidden_branches = functions_with_hidden_branches(in_code, &entries);
 
     let new_core = module.emit_wasm();
     // Default: write the bare instrumented core. `--in-place`: splice the
@@ -920,6 +1077,9 @@ fn instrument_file_impl(input: &Path, output: &Path, in_place: bool) -> Result<(
         branch_inline_chains,
         attribution_source,
         clamped_branches,
+        returns_recorded: LAST_RETURNS_RECORDED.with(|cell| cell.borrow().clone()),
+        trace_format: TRACE_FORMAT,
+        hidden_branches,
     };
     let manifest_path = Manifest::path_for(output);
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(Error::Serde)?;
@@ -1179,7 +1339,8 @@ pub fn instrument_module(module: &mut Module, module_source: &str) -> Result<Vec
         .filter(|e| e.kind == BranchKind::BrIf)
         .map(|e| e.function_index)
         .collect();
-    instrument_function_outcomes(module, trace_outcome_helper, &target_funcs)?;
+    let recorded = instrument_function_outcomes(module, trace_outcome_helper, &target_funcs)?;
+    LAST_RETURNS_RECORDED.with(|cell| *cell.borrow_mut() = recorded);
 
     // v0.8: stash the chain hints in a module-level "side-channel" so
     // `instrument_file` can pick them up when post-processing decisions.
@@ -1203,6 +1364,13 @@ thread_local! {
     /// multiple threads against the same module is unsupported.
     static LAST_CHAIN_HINTS: std::cell::RefCell<HashMap<u32, BranchHint>> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+thread_local! {
+    /// REQ-079 — result of `instrument_function_outcomes`, for the manifest.
+    /// Same single-threaded contract as `LAST_CHAIN_HINTS`.
+    static LAST_RETURNS_RECORDED: std::cell::RefCell<BTreeSet<u32>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
 }
 
 thread_local! {
@@ -1262,15 +1430,58 @@ pub fn apply_chain_kinds(decisions: &mut [Decision]) {
     }
 }
 
+/// REQ-079 — first thing in both trace writers: when the memory has no room for
+/// another record, set the overflow flag, count the loss and return. Without
+/// this the store below traps in the middle of the program under test.
+fn return_when_trace_is_full(
+    body: &mut walrus::InstrSeqBuilder<'_>,
+    mem: MemoryId,
+    memory_bytes: u64,
+) {
+    let word = |offset| MemArg { align: 4, offset };
+    let kind = LoadKind::I32 { atomic: false };
+    // Last cursor a record still fits at. As unsigned bits; a 4 GiB memory is allowed.
+    let last = u32::try_from(memory_bytes.saturating_sub(u64::from(TRACE_RECORD_BYTES)))
+        .unwrap_or(u32::MAX);
+    body.i32_const(0)
+        .load(mem, kind, word(0))
+        .i32_const(i32::from_ne_bytes(last.to_ne_bytes()))
+        .binop(BinaryOp::I32GtU)
+        .if_else(
+            InstrSeqType::Simple(None),
+            |full| {
+                let store = StoreKind::I32 { atomic: false };
+                full.i32_const(0).i32_const(1).store(mem, store, word(8));
+                // lost += (count != its maximum), so the count stops and leaves the format alone.
+                let mask = i32::from_ne_bytes(TRACE_LOST_MASK.to_ne_bytes());
+                full.i32_const(0)
+                    .i32_const(0)
+                    .load(mem, kind, word(12))
+                    .i32_const(0)
+                    .load(mem, kind, word(12))
+                    .i32_const(mask)
+                    .binop(BinaryOp::I32And)
+                    .i32_const(mask)
+                    .binop(BinaryOp::I32Ne)
+                    .binop(BinaryOp::I32Add)
+                    .store(mem, store, word(12))
+                    .return_();
+            },
+            |_| {},
+        );
+}
+
 /// Build `__witness_trace_outcome(function_idx: i32, value: i32) -> ()`.
 /// Same shape as `trace_record` but writes a kind=2 record.
 fn build_trace_outcome_helper(module: &mut Module, mem: MemoryId) -> Result<FunctionId> {
     let i32_ty = ValType::I32;
     let mut builder = FunctionBuilder::new(&mut module.types, &[i32_ty, i32_ty], &[]);
+    let memory_bytes = module.memories.get(mem).initial.saturating_mul(65536);
     let function_idx_local = module.locals.add(i32_ty);
     let value_local = module.locals.add(i32_ty);
     {
         let mut body = builder.func_body();
+        return_when_trace_is_full(&mut body, mem, memory_bytes);
         // Stack: [cursor]
         body.instr(Instr::Const(Const {
             value: Value::I32(0),
@@ -1285,6 +1496,14 @@ fn build_trace_outcome_helper(module: &mut Module, mem: MemoryId) -> Result<Func
         }));
         // packed = (kind=2 << 24) | (value << 16) | (function_idx & 0xFFFF)
         body.instr(Instr::LocalGet(LocalGet { local: value_local }));
+        // The record has one byte for the value: 0, 1, or 2 for every other integer, which can't
+        // be the value of a decision. (value != 0) + (value > 1, unsigned)
+        body.i32_const(0)
+            .binop(BinaryOp::I32Ne)
+            .local_get(value_local)
+            .i32_const(1)
+            .binop(BinaryOp::I32GtU)
+            .binop(BinaryOp::I32Add);
         body.instr(Instr::Const(Const {
             value: Value::I32(16),
         }));
@@ -1360,12 +1579,27 @@ fn build_trace_outcome_helper(module: &mut Module, mem: MemoryId) -> Result<Func
 /// same pattern (minus the explicit `return`) at the end of the
 /// entry block — the value remains on the stack for Wasm's
 /// implicit return semantics.
+///
+/// Returns the functions that cannot return without a record. A branch to the
+/// function's own label and a tail call both leave without one. If the module
+/// catches exceptions, any call can end early and the run still go on: then none.
 fn instrument_function_outcomes(
     module: &mut Module,
     helper: FunctionId,
     targets: &std::collections::HashSet<u32>,
-) -> Result<()> {
+) -> Result<BTreeSet<u32>> {
     use walrus::ir::Call;
+    let mut recorded = BTreeSet::new();
+    let catches = module.funcs.iter_local().any(|(_, lf)| {
+        let mut seqs = Vec::new();
+        collect_outcome_seq_ids(lf, lf.entry_block(), &mut seqs);
+        seqs.iter().any(|s| {
+            lf.block(*s)
+                .instrs
+                .iter()
+                .any(|(i, _)| matches!(i, Instr::Try(_) | Instr::TryTable(_)))
+        })
+    });
     let local_funcs: Vec<(u32, FunctionId)> = module
         .funcs
         .iter_local()
@@ -1373,7 +1607,8 @@ fn instrument_function_outcomes(
         .map(|(i, (fid, _))| (u32::try_from(i).unwrap_or(u32::MAX), fid))
         .collect();
     for (fn_idx, fid) in local_funcs {
-        if !targets.contains(&fn_idx) {
+        // A larger number would be recorded as that of another function.
+        if !targets.contains(&fn_idx) || fn_idx > TRACE_MAX_ID {
             continue;
         }
         // Check return signature: single i32.
@@ -1395,6 +1630,26 @@ fn instrument_function_outcomes(
         let entry = lf.entry_block();
         let mut all_seqs: Vec<InstrSeqId> = Vec::new();
         collect_outcome_seq_ids(lf, entry, &mut all_seqs);
+
+        let mut other_way_out = false;
+        for seq_id in &all_seqs {
+            for (instr, _) in &lf.block(*seq_id).instrs {
+                // SAFETY-REVIEW: every other instruction stays in the function,
+                // returns through `Return`, or traps.
+                #[allow(clippy::wildcard_enum_match_arm)]
+                let leaves = match instr {
+                    Instr::Br(b) => b.block == entry,
+                    Instr::BrIf(b) => b.block == entry,
+                    Instr::BrTable(b) => b.default == entry || b.blocks.contains(&entry),
+                    Instr::ReturnCall(_) | Instr::ReturnCallIndirect(_) => true,
+                    _ => false,
+                };
+                other_way_out |= leaves;
+            }
+        }
+        if !other_way_out && !catches {
+            recorded.insert(fn_idx);
+        }
 
         let fn_idx_i32 = i32::try_from(fn_idx).unwrap_or(i32::MAX);
         // Capture pattern for explicit Return (insert BEFORE the return):
@@ -1451,7 +1706,7 @@ fn instrument_function_outcomes(
         entry_instrs.push((Instr::LocalGet(LocalGet { local: tmp }), Default::default()));
         entry_instrs.push((Instr::Call(Call { func: helper }), Default::default()));
     }
-    Ok(())
+    Ok(recorded)
 }
 
 fn collect_outcome_seq_ids(
@@ -1484,10 +1739,12 @@ fn collect_outcome_seq_ids(
 fn build_trace_record_helper(module: &mut Module, mem: MemoryId) -> Result<FunctionId> {
     let i32_ty = ValType::I32;
     let mut builder = FunctionBuilder::new(&mut module.types, &[i32_ty, i32_ty], &[]);
+    let memory_bytes = module.memories.get(mem).initial.saturating_mul(65536);
     let branch_id_local = module.locals.add(i32_ty);
     let value_local = module.locals.add(i32_ty);
     {
         let mut body = builder.func_body();
+        return_when_trace_is_full(&mut body, mem, memory_bytes);
         // --- record write at cursor ---
         // stack: [cursor]
         body.instr(Instr::Const(Const {
@@ -1504,6 +1761,8 @@ fn build_trace_record_helper(module: &mut Module, mem: MemoryId) -> Result<Funct
         // packed = (value << 16) | (branch_id & 0xFFFF). kind=0 so high
         // byte stays zero.
         body.instr(Instr::LocalGet(LocalGet { local: value_local }));
+        // The record has one byte for the value: 0, or 1 for every other integer.
+        body.i32_const(0).binop(BinaryOp::I32Ne);
         body.instr(Instr::Const(Const {
             value: Value::I32(16),
         }));
@@ -1643,6 +1902,16 @@ fn build_trace_infra(module: &mut Module) -> Result<MemoryId> {
                 offset: 8,
             },
         }));
+        // The format, and no lost records.
+        let format = i32::from_ne_bytes((TRACE_FORMAT << 24).to_ne_bytes());
+        body.i32_const(0).i32_const(format).store(
+            mem,
+            StoreKind::I32 { atomic: false },
+            MemArg {
+                align: 4,
+                offset: 12,
+            },
+        );
     }
     let reset_id = reset.finish(vec![], &mut module.funcs);
     module.exports.add(TRACE_RESET_EXPORT, reset_id);
@@ -2067,9 +2336,9 @@ struct FunctionScan {
     /// after DWARF decision reconstruction.
     hints: HashMap<usize, BranchHint>,
     /// #352 — indices (into `branches`) of `br_if` sites whose fall-through
-    /// continuation computes the function's returned VALUE, i.e. the
-    /// operand after this `br_if` has no `br_if` of its own. Only ever
-    /// populated for functions with a single `i32` result.
+    /// continuation computes the decision's VALUE (returned, stored or
+    /// passed on), i.e. the operand after this `br_if` has no `br_if` of its
+    /// own.
     value_tail: HashMap<usize, bool>,
 }
 
@@ -2078,17 +2347,24 @@ fn collect_scans(module: &Module) -> Vec<FunctionScan> {
     for (index, (fid, lf)) in module.funcs.iter_local().enumerate() {
         let mut sites = Vec::new();
         let mut hints = HashMap::new();
-        let mut lin: Vec<Lin> = Vec::new();
-        walk_collect(lf, lf.entry_block(), &mut sites, &mut hints, &mut lin);
+        let mut lin: Vec<LinItem> = Vec::new();
+        let mut ctx = WalkCtx {
+            parents: HashMap::new(),
+            loops: std::collections::HashSet::new(),
+        };
+        walk_collect(
+            lf,
+            &mut ctx,
+            lf.entry_block(),
+            &mut sites,
+            &mut hints,
+            &mut lin,
+        );
         if sites.is_empty() {
             continue;
         }
         let returns_i32 = module.types.get(lf.ty()).results() == [ValType::I32];
-        let value_tail = if returns_i32 {
-            value_tail_sites(&lin)
-        } else {
-            HashMap::new()
-        };
+        let value_tail = value_tail_sites(&lin, &ctx, returns_i32);
         let function_index = u32::try_from(index).unwrap_or(u32::MAX);
         let function_name = module.funcs.get(fid).name.clone();
         out.push(FunctionScan {
@@ -2103,12 +2379,20 @@ fn collect_scans(module: &Module) -> Vec<FunctionScan> {
     out
 }
 
+/// #358 — per-function walk state: each nested sequence's parent, and which
+/// sequences are loop bodies.
+struct WalkCtx {
+    parents: HashMap<InstrSeqId, InstrSeqId>,
+    loops: std::collections::HashSet<InstrSeqId>,
+}
+
 fn walk_collect(
     func: &walrus::LocalFunction,
+    ctx: &mut WalkCtx,
     seq_id: InstrSeqId,
     out: &mut Vec<BranchSite>,
     hints: &mut HashMap<usize, BranchHint>,
-    lin: &mut Vec<Lin>,
+    lin: &mut Vec<LinItem>,
 ) {
     let seq = func.block(seq_id);
     for (index, (instr, loc)) in seq.instrs.iter().enumerate() {
@@ -2117,6 +2401,21 @@ fn walk_collect(
             None
         } else {
             Some(loc.data())
+        };
+        // #358: every linearised item records where it sits, and whether it
+        // leaves a comparison result that is not consumed by a branch.
+        let next = seq.instrs.get(index.saturating_add(1)).map(|(n, _)| n);
+        let comparison = is_comparison(instr);
+        let at = |l: Lin| LinItem {
+            lin: l,
+            seq: seq_id,
+            final_comparison: comparison && consumes_final_value(next),
+            hidden_bool: matches!(instr, Instr::Select(_)) || (comparison && widens_to_i64(next)),
+            br_target: if let Instr::BrIf(BrIf { block }) = instr {
+                Some(*block)
+            } else {
+                None
+            },
         };
         // SAFETY-REVIEW: walrus has 50+ Instr variants; only those
         // containing nested InstrSeqIds need handling (Block, Loop,
@@ -2150,7 +2449,7 @@ fn walk_collect(
                     BranchHint::BranchesOnTrue
                 };
                 hints.insert(out.len(), hint);
-                lin.push(Lin::Site(out.len()));
+                lin.push(at(Lin::Site(out.len())));
                 out.push(BranchSite {
                     seq_id,
                     instr_index: i,
@@ -2163,7 +2462,7 @@ fn walk_collect(
                 consequent,
                 alternative,
             }) => {
-                lin.push(Lin::Branch);
+                lin.push(at(Lin::Branch));
                 out.push(BranchSite {
                     seq_id,
                     instr_index: i,
@@ -2178,11 +2477,13 @@ fn walk_collect(
                     target_index: None,
                     byte_offset,
                 });
-                walk_collect(func, *consequent, out, hints, lin);
-                walk_collect(func, *alternative, out, hints, lin);
+                ctx.parents.insert(*consequent, seq_id);
+                ctx.parents.insert(*alternative, seq_id);
+                walk_collect(func, ctx, *consequent, out, hints, lin);
+                walk_collect(func, ctx, *alternative, out, hints, lin);
             }
             Instr::BrTable(bt) => {
-                lin.push(Lin::Branch);
+                lin.push(at(Lin::Branch));
                 let n = u32::try_from(bt.blocks.len()).unwrap_or(u32::MAX);
                 for t in 0..n {
                     out.push(BranchSite {
@@ -2201,12 +2502,17 @@ fn walk_collect(
                     byte_offset,
                 });
             }
-            Instr::Block(b) => walk_collect(func, b.seq, out, hints, lin),
-            Instr::Loop(l) => {
-                lin.push(Lin::Branch);
-                walk_collect(func, l.seq, out, hints, lin);
+            Instr::Block(b) => {
+                ctx.parents.insert(b.seq, seq_id);
+                walk_collect(func, ctx, b.seq, out, hints, lin);
             }
-            other => lin.push(classify_instr(other)),
+            Instr::Loop(l) => {
+                lin.push(at(Lin::Branch));
+                ctx.parents.insert(l.seq, seq_id);
+                ctx.loops.insert(l.seq);
+                walk_collect(func, ctx, l.seq, out, hints, lin);
+            }
+            other => lin.push(at(classify_instr(other))),
         }
     }
 }
@@ -2219,14 +2525,21 @@ enum Lin {
     Site(usize),
     /// Control flow that consumes the pending value as a branch condition
     /// or begins unrelated control flow (`if`, `br_table`, `loop`,
-    /// `unreachable`, memory stores): a window ending here is NOT a tail.
+    /// `unreachable`): a window ending here is NOT a tail.
     Branch,
     /// `return`: the value escapes as the function result; a window ending
     /// here may be a value tail (same as falling off the function end).
     Return,
-    /// `br` / `call`: the value escapes to a join or a callee; a window
-    /// ending here may be a value tail only if it computed something.
+    /// `br`: the value escapes to a join; a window ending here may be a
+    /// value tail only if it computed something.
     Escape,
+    /// `call` / `drop`: as `Escape`, but the value is consumed on the spot.
+    /// Inside the range the `br_if` skips this may be the body of an `if`
+    /// rather than the decision's last operand.
+    Consume,
+    /// A memory store: `x.flag = a || b || c`. Not `global.set`: compiled
+    /// code uses it to restore the stack pointer before it returns.
+    Store,
     /// An instruction that computes a value from operands: comparison,
     /// arithmetic, load, select.
     Compute,
@@ -2243,10 +2556,118 @@ fn classify_instr(instr: &Instr) -> Lin {
         Instr::LocalSet(s) => Lin::LocalSet(local_key(s.local)),
         Instr::LocalTee(t) => Lin::LocalSet(local_key(t.local)),
         Instr::Return(_) => Lin::Return,
-        Instr::Br(_) | Instr::Call(_) | Instr::CallIndirect(_) | Instr::Drop(_) => Lin::Escape,
-        Instr::Unreachable(_) | Instr::Store(_) => Lin::Branch,
+        Instr::Br(_) => Lin::Escape,
+        Instr::Call(_) | Instr::CallIndirect(_) | Instr::Drop(_) => Lin::Consume,
+        Instr::Store(_) => Lin::Store,
+        Instr::Unreachable(_) => Lin::Branch,
         _ => Lin::Other,
     }
+}
+
+/// #358 — one linearised instruction with its position.
+#[derive(Debug, Clone, Copy)]
+struct LinItem {
+    lin: Lin,
+    seq: InstrSeqId,
+    /// The instruction leaves a comparison result that the next one takes as
+    /// a final value: `local.set`, `return`, `br`, `call`, `drop`, or the end
+    /// of the sequence.
+    final_comparison: bool,
+    /// The instruction may leave a boolean in another shape: a `select`, or a
+    /// comparison widened to `i64`.
+    hidden_bool: bool,
+    /// For a `br_if`: the block its taken edge targets.
+    br_target: Option<InstrSeqId>,
+}
+
+/// #358 — is sequence `x` nested within (or equal to) sequence `outer`?
+fn seq_within(
+    mut x: InstrSeqId,
+    outer: InstrSeqId,
+    parents: &HashMap<InstrSeqId, InstrSeqId>,
+) -> bool {
+    loop {
+        if x == outer {
+            return true;
+        }
+        match parents.get(&x) {
+            Some(&p) => x = p,
+            None => return false,
+        }
+    }
+}
+
+/// #358 — does `instr` push an `i32` that can only be 0 or 1?
+#[allow(clippy::wildcard_enum_match_arm)]
+fn is_comparison(instr: &Instr) -> bool {
+    use walrus::ir::UnaryOp;
+    match instr {
+        Instr::Binop(Binop { op }) => matches!(
+            op,
+            BinaryOp::I32Eq
+                | BinaryOp::I32Ne
+                | BinaryOp::I32LtS
+                | BinaryOp::I32LtU
+                | BinaryOp::I32GtS
+                | BinaryOp::I32GtU
+                | BinaryOp::I32LeS
+                | BinaryOp::I32LeU
+                | BinaryOp::I32GeS
+                | BinaryOp::I32GeU
+                | BinaryOp::I64Eq
+                | BinaryOp::I64Ne
+                | BinaryOp::I64LtS
+                | BinaryOp::I64LtU
+                | BinaryOp::I64GtS
+                | BinaryOp::I64GtU
+                | BinaryOp::I64LeS
+                | BinaryOp::I64LeU
+                | BinaryOp::I64GeS
+                | BinaryOp::I64GeU
+                | BinaryOp::F32Eq
+                | BinaryOp::F32Ne
+                | BinaryOp::F32Lt
+                | BinaryOp::F32Gt
+                | BinaryOp::F32Le
+                | BinaryOp::F32Ge
+                | BinaryOp::F64Eq
+                | BinaryOp::F64Ne
+                | BinaryOp::F64Lt
+                | BinaryOp::F64Gt
+                | BinaryOp::F64Le
+                | BinaryOp::F64Ge
+        ),
+        Instr::Unop(walrus::ir::Unop { op }) => {
+            matches!(op, UnaryOp::I32Eqz | UnaryOp::I64Eqz)
+        }
+        _ => false,
+    }
+}
+
+/// #358 — does the instruction after a value (`None` at the end of the
+/// sequence) take it as a final result, not as an operand?
+fn consumes_final_value(next: Option<&Instr>) -> bool {
+    match next {
+        None => true,
+        Some(i) => matches!(
+            i,
+            Instr::LocalSet(_)
+                | Instr::Return(_)
+                | Instr::Br(_)
+                | Instr::Call(_)
+                | Instr::CallIndirect(_)
+                | Instr::Drop(_)
+        ),
+    }
+}
+
+fn widens_to_i64(next: Option<&Instr>) -> bool {
+    matches!(
+        next,
+        Some(Instr::Unop(walrus::ir::Unop {
+            op: walrus::ir::UnaryOp::I64ExtendSI32 | walrus::ir::UnaryOp::I64ExtendUI32
+        }))
+    )
 }
 
 fn local_key(id: LocalId) -> u32 {
@@ -2269,10 +2690,31 @@ fn local_key(id: LocalId) -> u32 {
 ///
 /// Anything not provably direct is indirect. A site whose window ends at
 /// another `br_if` / `if` / `br_table` / loop is not a tail.
-fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
+///
+/// #358 — a tail does not need an `i32` result. `*o = a || b || c` and a
+/// struct with such a field lower to the same chain with a store after the
+/// join, usually in a function that returns nothing. There (`returns_i32`
+/// false, or a window ending at a store) the site is a tail only if a
+/// comparison is left inside the range the taken edge skips, so that
+/// `if a && b { f(x + 1) }` stays a complete chain; it is always indirect.
+/// Copied and loaded integers do not count there, since such code is full of
+/// them. Known limit: in `*o = a || b || flag` with a plain `flag`, the last
+/// operand is still missed.
+fn value_tail_sites(lin: &[LinItem], ctx: &WalkCtx, returns_i32: bool) -> HashMap<usize, bool> {
     let mut out = HashMap::new();
-    for (pos, item) in lin.iter().enumerate() {
-        let Lin::Site(site) = item else { continue };
+    for (pos, entry) in lin.iter().enumerate() {
+        let Lin::Site(site) = entry.lin else { continue };
+        let skipped_by_taken_edge = |x: InstrSeqId| {
+            x == entry.seq
+                || entry
+                    .br_target
+                    .is_some_and(|t| !ctx.loops.contains(&t) && seq_within(x, t, &ctx.parents))
+        };
+        let mut has_comparison = false;
+        let mut hidden_bool = false;
+        let mut ended_by_store = false;
+        // The consumer ending the window, when the taken edge skips it too.
+        let mut consumed_in_skipped_range = false;
         let mut has_compute = false;
         let mut has_set = false;
         let mut set_in_window: Vec<u32> = Vec::new();
@@ -2280,7 +2722,8 @@ fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
         let mut ended_by_branch = false;
         let mut ended_by_escape = false;
         let mut last: Option<Lin> = None;
-        for next in lin.iter().skip(pos.saturating_add(1)) {
+        for next_item in lin.iter().skip(pos.saturating_add(1)) {
+            let next = &next_item.lin;
             match next {
                 Lin::Site(_) | Lin::Branch => {
                     ended_by_branch = true;
@@ -2288,6 +2731,12 @@ fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
                 }
                 Lin::Escape => {
                     ended_by_escape = true;
+                    break;
+                }
+                Lin::Consume | Lin::Store => {
+                    ended_by_escape = true;
+                    ended_by_store = matches!(next, Lin::Store);
+                    consumed_in_skipped_range = skipped_by_taken_edge(next_item.seq);
                     break;
                 }
                 Lin::Return => break,
@@ -2303,6 +2752,10 @@ fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
                 }
                 Lin::Other => {}
             }
+            if skipped_by_taken_edge(next_item.seq) {
+                has_comparison |= next_item.final_comparison;
+                hidden_bool |= next_item.hidden_bool;
+            }
             if !matches!(next, Lin::Other) {
                 last = Some(*next);
             }
@@ -2313,7 +2766,13 @@ fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
         // A bare free-variable read is only a tail at function end/`return`
         // (`a && b` with `b` a plain bool); before a call/br it is an
         // argument or a join value.
-        let is_tail = has_compute || (reads_free_var && !ended_by_escape);
+        let is_tail = if ended_by_store && consumed_in_skipped_range {
+            false // `if a && b { *o = .. }`: the body of an `if`
+        } else if returns_i32 && !ended_by_store {
+            has_compute || (reads_free_var && !ended_by_escape)
+        } else {
+            has_comparison || (hidden_bool && !consumed_in_skipped_range)
+        };
         if !is_tail {
             continue;
         }
@@ -2322,7 +2781,7 @@ fn value_tail_sites(lin: &[Lin]) -> HashMap<usize, bool> {
             Some(Lin::LocalGet(l)) => set_in_window.contains(&l) || (!has_set && !has_compute),
             _ => false,
         };
-        out.insert(*site, ended_by_escape || !last_is_value);
+        out.insert(site, !returns_i32 || ended_by_escape || !last_is_value);
     }
     out
 }
@@ -2427,7 +2886,9 @@ fn rewrite_function(
                     brval,
                     brcnt,
                     tmp,
-                    Some((trace_record_helper, absolute_branch_id)),
+                    // A larger number would be recorded as that of another branch.
+                    (absolute_branch_id <= TRACE_MAX_ID)
+                        .then_some((trace_record_helper, absolute_branch_id)),
                 );
             }
             PeekKind::IfElse => {
@@ -2776,6 +3237,9 @@ mod tests {
             witness_version: "test".into(),
             module_source: "m.wasm".into(),
             original_module_sha256: None,
+            returns_recorded: Default::default(),
+            hidden_branches: Default::default(),
+            trace_format: crate::instrument::TRACE_FORMAT,
             branches,
             decisions,
             branch_inline_contexts: Default::default(),

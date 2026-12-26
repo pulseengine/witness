@@ -69,8 +69,8 @@ expected outcome T.
 ## Why this verdict matters
 
 This is **the original MC/DC literature example**, dating to Myers (1979)
-and re-used across DO-178C training material. If witness reports MC/DC
-correctly here, it speaks the same language as the standard reference.
+and re-used across DO-178C training material, so its hand-derived table is
+easy to check.
 
 ## Machine-readable section
 

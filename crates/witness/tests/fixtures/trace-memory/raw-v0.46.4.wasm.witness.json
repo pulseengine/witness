@@ -1,0 +1,143 @@
+{
+  "schema_version": "2",
+  "witness_version": "0.46.4",
+  "module_source": "raw.wasm",
+  "original_module_sha256": "7b76bad93624b4409a48d91e49a824ac2024129e6ad6fa924178c721c19aa07f",
+  "branches": [
+    {
+      "id": 0,
+      "function_index": 4,
+      "function_name": "mixed3",
+      "kind": "br_if",
+      "instr_index": 3,
+      "byte_offset": 209,
+      "seq_debug": "2"
+    },
+    {
+      "id": 1,
+      "function_index": 4,
+      "function_name": "mixed3",
+      "kind": "br_if",
+      "instr_index": 6,
+      "byte_offset": 219,
+      "seq_debug": "2"
+    },
+    {
+      "id": 2,
+      "function_index": 4,
+      "function_name": "mixed3",
+      "kind": "br_if",
+      "instr_index": 3,
+      "byte_offset": 230,
+      "seq_debug": "1"
+    },
+    {
+      "id": 3,
+      "function_index": 5,
+      "function_name": "mixed3b",
+      "kind": "br_if",
+      "instr_index": 2,
+      "byte_offset": 263,
+      "seq_debug": "2"
+    },
+    {
+      "id": 4,
+      "function_index": 5,
+      "function_name": "mixed3b",
+      "kind": "br_if",
+      "instr_index": 6,
+      "byte_offset": 274,
+      "seq_debug": "2"
+    },
+    {
+      "id": 5,
+      "function_index": 5,
+      "function_name": "mixed3b",
+      "kind": "br_if",
+      "instr_index": 4,
+      "byte_offset": 286,
+      "seq_debug": "1"
+    },
+    {
+      "id": 6,
+      "function_index": 6,
+      "function_name": "or2",
+      "kind": "br_if",
+      "instr_index": 2,
+      "byte_offset": 317,
+      "seq_debug": "1"
+    },
+    {
+      "id": 7,
+      "function_index": 6,
+      "function_name": "or2",
+      "kind": "br_if",
+      "instr_index": 5,
+      "byte_offset": 327,
+      "seq_debug": "1"
+    },
+    {
+      "id": 8,
+      "function_index": 7,
+      "function_name": "wide2",
+      "kind": "br_if",
+      "instr_index": 4,
+      "byte_offset": 361,
+      "seq_debug": "1"
+    },
+    {
+      "id": 9,
+      "function_index": 7,
+      "function_name": "wide2",
+      "kind": "br_if",
+      "instr_index": 9,
+      "byte_offset": 374,
+      "seq_debug": "1"
+    }
+  ],
+  "decisions": [
+    {
+      "id": 0,
+      "conditions": [
+        0,
+        1,
+        2
+      ],
+      "source_file": "./raw.rs",
+      "source_line": 36,
+      "chain_kind": "mixed"
+    },
+    {
+      "id": 1,
+      "conditions": [
+        3,
+        4,
+        5
+      ],
+      "source_file": "./raw.rs",
+      "source_line": 44,
+      "chain_kind": "mixed"
+    },
+    {
+      "id": 2,
+      "conditions": [
+        6,
+        7
+      ],
+      "source_file": "./raw.rs",
+      "source_line": 27,
+      "chain_kind": "or"
+    },
+    {
+      "id": 3,
+      "conditions": [
+        8,
+        9
+      ],
+      "source_file": "./raw.rs",
+      "source_line": 56,
+      "chain_kind": "or"
+    }
+  ],
+  "attribution_source": "dwarf"
+}

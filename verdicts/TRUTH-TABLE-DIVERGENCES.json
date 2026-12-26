@@ -12,15 +12,6 @@
     },
     {
       "verdict": "leap_year",
-      "kind": "interpretation-differs",
-      "condition": "c2",
-      "expected": "masking",
-      "actual": "unique-cause",
-      "reason": "witness classifies the wasm-level pair differently (unique-cause vs masking) than the source-level table",
-      "issue": 352
-    },
-    {
-      "verdict": "leap_year",
       "kind": "missing-last-operand",
       "condition": "c3",
       "expected": "proved pair [2,3] unique-cause",
@@ -48,15 +39,6 @@
     },
     {
       "verdict": "safety_envelope",
-      "kind": "interpretation-differs",
-      "condition": "c4",
-      "expected": "masking",
-      "actual": "unique-cause",
-      "reason": "witness classifies the wasm-level pair differently (unique-cause vs masking) than the source-level table",
-      "issue": 352
-    },
-    {
-      "verdict": "safety_envelope",
       "kind": "missing-last-operand",
       "condition": "c5",
       "expected": "proved pair [4,5] unique-cause",
@@ -75,15 +57,6 @@
     },
     {
       "verdict": "state_guard",
-      "kind": "interpretation-differs",
-      "condition": "c3",
-      "expected": "masking",
-      "actual": "unique-cause",
-      "reason": "witness classifies the wasm-level pair differently (unique-cause vs masking) than the source-level table",
-      "issue": 352
-    },
-    {
-      "verdict": "state_guard",
       "kind": "missing-last-operand",
       "condition": "c4",
       "expected": "proved pair [3,4] unique-cause",
@@ -98,15 +71,6 @@
       "expected": "3",
       "actual": "2",
       "reason": "witness sees one br_if fewer than source operands (last operand unobserved)",
-      "issue": 352
-    },
-    {
-      "verdict": "triangle",
-      "kind": "interpretation-differs",
-      "condition": "c2",
-      "expected": "masking",
-      "actual": "unique-cause",
-      "reason": "witness classifies the wasm-level pair differently (unique-cause vs masking) than the source-level table",
       "issue": 352
     },
     {

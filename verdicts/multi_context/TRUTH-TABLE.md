@@ -1,5 +1,10 @@
 # multi_context — v0.14 inline-chain depth demo
 
+> **Measures nothing at present (seen 2026-12-24).** With rustc 1.98.1 and
+> 1.100.0 the module has no branch left: every row calls the predicate with
+> constants, and rustc computes the results at build time. The numbers below
+> are from v0.14 and no longer hold. The suite lists it as "not-measured".
+
 ## What this fixture demonstrates
 
 This is the suite's first fixture written *for* the v0.13/v0.14

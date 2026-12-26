@@ -32,6 +32,18 @@ def load_yaml(path: Path):
         return yaml.safe_load(f) or {}
 
 
+def count_not_verified(report):
+    """Conditions whose gap has the reason `not_verified`. A report up to v0.46.4 says "proved"
+    instead; that counts as a gap here (see also conditions_gap below). A new report in v1 or
+    v2 can't carry the reason, so there it's unknown."""
+    o = report.get("overall") or {}
+    if (str(report.get("schema")).endswith(("/v1", "/v2"))
+            and o.get("conditions_gap") and not o.get("conditions_proved")):
+        return "unknown"
+    return sum(c.get("status") == "proved" or c.get("reason") == "not_verified"
+               for d in report.get("decisions", []) for c in d.get("conditions", []))
+
+
 def main():
     if len(sys.argv) != 4:
         print(__doc__.strip(), file=sys.stderr)
@@ -96,6 +108,7 @@ def main():
         )
 
     # Per-verdict block: pull the MC/DC report's overall section.
+    not_verified = {}
     for name in verdict_names:
         try:
             report = json.loads((verdict_dir / name / "report.json").read_text())
@@ -103,13 +116,15 @@ def main():
             matrix["verdicts"].append({"name": name, "error": str(e)})
             continue
         overall = report.get("overall", {})
+        not_verified[name] = count_not_verified(report)
         matrix["verdicts"].append(
             {
                 "name": name,
                 "decisions_total": overall.get("decisions_total", 0),
-                "decisions_full_mcdc": overall.get("decisions_full_mcdc", 0),
-                "conditions_proved": overall.get("conditions_proved", 0),
-                "conditions_gap": overall.get("conditions_gap", 0),
+                # Always 0, for programs that read them. The schema allows no other field.
+                "decisions_full_mcdc": 0,
+                "conditions_proved": 0,
+                "conditions_gap": (overall.get("conditions_gap") or 0) + (overall.get("conditions_proved") or 0),
                 "conditions_dead": overall.get("conditions_dead", 0),
                 "trace_health": report.get("trace_health", {}),
                 "signed_envelope": (verdict_dir / name / "signed.dsse.json").is_file(),
@@ -133,24 +148,22 @@ def main():
             'code{background:#f5f5f5;padding:.05rem .25rem;border-radius:3px;font-size:.85rem}',
             '.tag{display:inline-block;padding:.05rem .35rem;background:#e7e7e7;border-radius:3px;margin-right:.2rem;font-size:.78rem}',
             '.status-approved{color:#0a7d32}.status-draft{color:#7d6c0a}.status-proposed{color:#5a5a5a}',
-            '.full{color:#0a7d32}.partial{color:#7d6c0a}.none{color:#5a5a5a}',
+            '.none{color:#5a5a5a}',
             '</style></head><body>',
             f'<h1>witness traceability matrix</h1>',
             f'<p>Release <code>{matrix["release_label"]}</code> · commit <code>{matrix["generated_at"][:7]}</code></p>',
             f'<p>{matrix["totals"]["requirements"]} requirements · {matrix["totals"]["features"]} features · {matrix["totals"]["design_decisions"]} design-decisions · {matrix["totals"]["verdicts"]} verdicts shipped</p>']
 
     html.append('<h2>Verdict suite</h2>')
+    html.append('<p>Not verified: the tests took the branch both ways, but witness can\'t tell whether every condition in the source was shown. It counts as a gap.</p>')
     html.append('<table><thead><tr><th>verdict</th><th>decisions</th><th>conditions</th><th>signed</th></tr></thead><tbody>')
     for v in matrix["verdicts"]:
         if "error" in v:
             html.append(f'<tr><td>{v["name"]}</td><td colspan=3 class=none>{v["error"]}</td></tr>')
             continue
-        full = v["decisions_full_mcdc"]
-        total = v["decisions_total"]
-        cls = "full" if total > 0 and full == total else "partial" if total > 0 else "none"
         sigil = "yes" if v["signed_envelope"] else "—"
-        cond_summary = f'{v["conditions_proved"]} proved / {v["conditions_gap"]} gap / {v["conditions_dead"]} dead'
-        html.append(f'<tr><td><code>{v["name"]}</code></td><td class={cls}>{full}/{total} full MC/DC</td><td>{cond_summary}</td><td>{sigil}</td></tr>')
+        cond_summary = f'{v["conditions_gap"]} gap ({not_verified[v["name"]]} not verified) / {v["conditions_dead"]} dead'
+        html.append(f'<tr><td><code>{v["name"]}</code></td><td>{v["decisions_total"]}</td><td>{cond_summary}</td><td>{sigil}</td></tr>')
     html.append('</tbody></table>')
 
     html.append('<h2>Requirements</h2>')

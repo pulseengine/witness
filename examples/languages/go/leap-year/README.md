@@ -9,7 +9,7 @@ leap-year predicate via `tinygo build -target wasm-unknown
 Background: the standard `go build` for wasm produces output
 without DWARF debug info, so witness can't attribute branches
 to source. TinyGo uses LLVM as its backend AND emits DWARF —
-making it the practical path for Go MC/DC coverage on wasm.
+making it the practical path for Go branch coverage on wasm.
 
 ## How to run
 

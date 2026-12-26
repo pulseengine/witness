@@ -8,7 +8,7 @@ Usage:
   check_truth_tables.py --self-test                         fixtures + negative controls
 
 Exit: 0 = observed divergences EQUAL the ledger verdicts/TRUTH-TABLE-DIVERGENCES.json
-exactly; 1 = a divergence missing from the ledger (new) or a ledger entry that no
+exactly; 1 = no example had its results compared, a divergence missing from the ledger (new) or a ledger entry that no
 longer diverges (stale; witness changed, update the ledger); 2 = a table could not
 be parsed / evidence missing (never skipped).  Known divergences: witness#352.
 
@@ -20,13 +20,14 @@ against it.  For the single decision the table describes, witness's
 `report.json` must have:
   1. exactly one decision                       (decision count)
   2. the same number of conditions              (condition count)
-  3. per condition cK <-> witness index K-1:    (status)  PROVED  <-> proved
-  4. per condition: identical pair of row ids   (pair; unordered)
-  5. per condition: identical interpretation    (masking / unique-cause)
-  6. false-proved (independent of 4): for every condition witness reports
-     proved, the two rows of ITS pair must have DIFFERENT source-level
-     outcomes in the table's Outcome column; equal outcomes cannot show
-     independent effect, so witness's `proved` is unsound for that condition.
+  3. per condition cK <-> witness index K-1:    (status)  `gap` with the reason
+     `not_verified`. Since v0.46.5 witness calls
+     no condition proved; a report that does is a divergence (claims-proof).
+  4. per row of the table: the same outcome     (result-differs). witness often
+     derives outcomes from the branches, and those can be wrong (#358).
+The table's pairs are not compared: since v0.46.5 witness names no pair.
+The table's interpretation (masking / unique-cause) is not compared: witness
+no longer reports one.
 Row ids are comparable because witness numbers rows in `--invoke` order and
 the verdict crates number `run_row_N` like the table.  Row *vectors* (T/F
 cells) are NOT compared: witness's cells use wasm early-exit polarity
@@ -155,6 +156,14 @@ def _fmt_pair(p):
     return "[" + ",".join(str(x) for x in sorted(p)) + "]"
 
 
+COMPARED = "results compared:"
+
+
+def compared(results):
+    """How many examples had their results compared with the hand-made table."""
+    return sum(any(n.startswith(COMPARED) for n in notes) for _, _, notes in results.values())
+
+
 def compare(name, table, report, run):
     """Return (divergences, notes). A divergence is a dict with keys
     kind, condition, expected, actual (all JSON scalars/strings)."""
@@ -190,23 +199,18 @@ def compare(name, table, report, run):
                             f"proved pair {_fmt_pair(want_pair)} {want_interp}", "absent"))
             continue
         w = wconds[k]
-        if w["status"] != "proved":
-            diffs.append(_d("status-differs", cid, "proved", w["status"]))
+        if w["status"] == "proved":
+            diffs.append(_d("claims-proof", cid, "gap", "proved"))
             continue
-        got_pair = frozenset(w.get("pair", []))
-        # false-proved: independent of pair-differs.  A pair whose two rows have
-        # EQUAL source-level outcomes cannot show independent effect.
-        outs = [table["outcomes"].get(r) for r in sorted(got_pair)]
-        if len(got_pair) != 2 or any(o is None for o in outs):
-            diffs.append(_d("pair-row-unknown", cid, "two rows present in table", _fmt_pair(got_pair)))
-        elif outs[0] == outs[1]:
-            a, b = sorted(got_pair)
-            diffs.append(_d("false-proved", cid, "pair with differing source outcomes",
-                            f"pair {_fmt_pair(got_pair)} source outcomes row {a}={_b(outs[0])}, row {b}={_b(outs[1])}"))
-        if got_pair != want_pair:
-            diffs.append(_d("pair-differs", cid, _fmt_pair(want_pair), _fmt_pair(got_pair)))
-        if w.get("interpretation") != want_interp:
-            diffs.append(_d("interpretation-differs", cid, want_interp, str(w.get("interpretation"))))
+        if (w["status"], w.get("reason")) != ("gap", "not_verified"):
+            diffs.append(_d("status-differs", cid, "gap, not_verified", f"{w['status']}, {w.get('reason')}"))
+            continue
+    notes.append(f"{COMPARED} {len(table['outcomes'])} rows")
+    got = {r["row_id"]: r.get("outcome") for r in decisions[0].get("truth_table", [])}
+    for row, want in sorted(table["outcomes"].items()):
+        if got.get(row) is not want:
+            shown = "absent" if row not in got else "unknown" if got[row] is None else _b(got[row])
+            diffs.append(_d("result-differs", None, f"row {row}={_b(want)}", f"row {row}={shown}"))
     return diffs, notes
 
 
@@ -288,6 +292,7 @@ def render(results, errors, new, stale, ledger):
         out.append(f"STALE LEDGER ENTRY, witness changed; update the ledger: {x}")
     for e in errors:
         out.append(f"ERROR {e}")
+    out.append(f"results compared with a hand-made table in {compared(results)} example(s)")
     out.append(f"{len(results)} verdicts; {sum(len(v[1]) for v in results.values())} divergences observed, "
                f"{len(ledger)} ledgered, {len(new)} new, {len(stale)} stale, {len(errors)} error")
     return "\n".join(out)
@@ -305,8 +310,10 @@ FIX_TABLE = """# fx
 ```
 """
 FIX_REPORT = {"decisions": [{"conditions": [
-    {"index": 0, "status": "proved", "pair": [2, 1], "interpretation": "masking"},
-    {"index": 1, "status": "proved", "pair": [0, 2], "interpretation": "unique-cause"}]}]}
+    {"index": 0, "status": "gap", "reason": "not_verified"},
+    {"index": 1, "status": "gap", "reason": "not_verified"}],
+    "truth_table": [{"row_id": 0, "outcome": False}, {"row_id": 1, "outcome": False},
+                    {"row_id": 2, "outcome": True}]}]}
 
 
 def self_test():
@@ -323,17 +330,30 @@ def self_test():
     expect("green: matching fixture has no mismatch", d == [])
 
     r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][1]["pair"] = [1, 2]
+    r["decisions"][0]["truth_table"][1]["outcome"] = True
     d, _ = compare("fx", table, r, {})
-    expect("NEG swapped pair row -> exactly one mismatch naming c2 and both pairs",
-           len(d) == 1 and d[0]["kind"] == "pair-differs" and d[0]["condition"] == "c2"
-           and d[0]["expected"] == "[0,2]" and d[0]["actual"] == "[1,2]")
+    expect("NEG wrong outcome -> exactly one mismatch naming the row and both values",
+           len(d) == 1 and d[0]["kind"] == "result-differs"
+           and d[0]["expected"] == "row 1=F" and d[0]["actual"] == "row 1=T")
     print("       ->", fmt("fx", d[0]) if d else "(none)")
 
     r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][0]["status"] = "gap"
+    r["decisions"][0]["truth_table"][0]["outcome"] = None
+    r["decisions"][0]["truth_table"].pop()
     d, _ = compare("fx", table, r, {})
-    expect("NEG flipped verdict (proved->gap) -> mismatch on c1 status",
+    expect("NEG unknown outcome and absent row -> two mismatches",
+           [x["actual"] for x in d] == ["row 0=unknown", "row 2=absent"])
+
+    r = copy.deepcopy(FIX_REPORT)
+    r["decisions"][0]["conditions"][0]["status"] = "proved"
+    d, _ = compare("fx", table, r, {})
+    expect("NEG report that claims a proof -> mismatch on c1",
+           len(d) == 1 and d[0]["kind"] == "claims-proof" and d[0]["condition"] == "c1")
+
+    r = copy.deepcopy(FIX_REPORT)
+    del r["decisions"][0]["conditions"][0]["reason"]
+    d, _ = compare("fx", table, r, {})
+    expect("NEG gap without a pair of rows -> mismatch on c1 status",
            len(d) == 1 and d[0]["kind"] == "status-differs" and d[0]["condition"] == "c1")
     print("       ->", fmt("fx", d[0]) if d else "(none)")
 
@@ -343,10 +363,9 @@ def self_test():
     expect("NEG dropped condition -> count + missing c2",
            any(x["kind"] == "condition-count" for x in d) and any(x["kind"] == "missing-last-operand" and x["condition"] == "c2" for x in d))
 
-    r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][0]["interpretation"] = "unique-cause"
-    d, _ = compare("fx", table, r, {})
-    expect("NEG interpretation changed -> mismatch", len(d) == 1 and d[0]["kind"] == "interpretation-differs")
+    ok = {"fx": ("decision",) + compare("fx", table, FIX_REPORT, {})}
+    none = {"fx": ("decision",) + compare("fx", table, {"decisions": []}, {})}
+    expect("counts the examples whose results it compared; NEG none", (compared(ok), compared(none)) == (1, 0))
 
     d, _ = compare("fx", table, {"decisions": []}, {})
     expect("NEG zero decisions for a decision table -> mismatch", len(d) == 1 and d[0]["kind"] == "decision-count")
@@ -378,50 +397,29 @@ def self_test():
     d, _ = compare("range_overlap", zt, FIX_REPORT, {})
     expect("NEG zero-decision verdict that gains a decision -> mismatch", len(d) == 1)
 
-    # ---- false-proved
-    # table outcomes: row0=F row1=F row2=T.  Pair [0,1] has equal outcomes (F,F).
-    r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][0]["pair"] = [0, 1]
-    d, _ = compare("fx", table, r, {})
-    expect("NEG witness-proved pair with equal table outcomes -> false-proved (plus pair-differs)",
-           sorted(x["kind"] for x in d) == ["false-proved", "pair-differs"])
-    d = [x for x in d if x["kind"] == "false-proved"]
-    print("       ->", fmt("fx", d[0]))
-    led_fp = {key("fx", x): {"verdict": "fx", **x, "reason": "fixture", "issue": 352} for x in d}
-    new, stale = reconcile({"fx": ("decision", d, [])}, {})
-    expect("NEG unledgered false-proved -> red", len(new) == 1 and "false-proved" in new[0])
-    new, stale = reconcile({"fx": ("decision", d, [])}, led_fp)
-    expect("ledgered false-proved -> green", new == [] and stale == [])
-
-    r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][0]["pair"] = [0, 2]       # valid (F,T), differs from table [1,2]
-    d, _ = compare("fx", table, r, {})
-    expect("valid pair with different rows -> only pair-differs, NOT false-proved",
-           [x["kind"] for x in d] == ["pair-differs"])
-
     # ---- ledger semantics (exact-set)
     def ledger_of(name, ds):
         return {key(name, d): {"verdict": name, **d, "reason": "fixture", "issue": 352} for d in ds}
 
     r = copy.deepcopy(FIX_REPORT)
-    r["decisions"][0]["conditions"][1]["pair"] = [1, 2]
+    r["decisions"][0]["truth_table"][1]["outcome"] = True
     known, _ = compare("fx", table, r, {})
     led = ledger_of("fx", known)
     new, stale = reconcile({"fx": ("decision", known, [])}, led)
     expect("ledger: divergence present and ledgered -> green", new == [] and stale == [])
 
     r2 = copy.deepcopy(r)
-    r2["decisions"][0]["conditions"][0]["interpretation"] = "unique-cause"
+    r2["decisions"][0]["truth_table"][0]["outcome"] = True
     obs, _ = compare("fx", table, r2, {})
     new, stale = reconcile({"fx": ("decision", obs, [])}, led)
     expect("NEG perturbed: new unledgered divergence -> red",
-           len(new) == 1 and "interpretation-differs c1" in new[0] and len(stale) == 0)
+           len(new) == 1 and "row 0=F" in new[0] and len(stale) == 0)
     print("       ->", new[0] if new else "(none)")
 
     clean, _ = compare("fx", table, FIX_REPORT, {})
     new, stale = reconcile({"fx": ("decision", clean, [])}, led)
     expect("NEG stale: ledger entry whose divergence is gone -> red",
-           new == [] and len(stale) == 1 and "pair-differs c2" in stale[0])
+           new == [] and len(stale) == 1 and "row 1=F" in stale[0])
     print("       ->", stale[0] if stale else "(none)")
 
     if failures:
@@ -450,6 +448,9 @@ def main():
     print(render(results, errors, new, stale, ledger))
     if errors:
         return 2
+    if compared(results) == 0:
+        print("ERROR no example had its results compared, so this check shows nothing")
+        return 1
     return 1 if (new or stale) else 0
 
 

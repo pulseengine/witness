@@ -24,9 +24,9 @@ pub struct VersionRow {
     pub version: String,
     pub verdicts: u64,
     pub decisions: u64,
-    pub decisions_full_mcdc: u64,
-    pub conditions_proved: u64,
     pub conditions_gap: u64,
+    /// Part of `conditions_gap`.
+    pub conditions_not_verified: u64,
     pub conditions_dead: u64,
     pub source_files: u64,
 }
@@ -40,10 +40,11 @@ struct SummaryJson {
     verdicts: u64,
     #[serde(default)]
     decisions: u64,
-    #[serde(default)]
-    decisions_full_mcdc: u64,
+    /// Only versions up to v0.46.4 counted here.
     #[serde(default)]
     conditions_proved: u64,
+    #[serde(default)]
+    conditions_not_verified: u64,
     #[serde(default)]
     conditions_gap: u64,
     #[serde(default)]
@@ -94,9 +95,11 @@ pub fn load_site_versions(site_dir: &Path) -> std::io::Result<Vec<VersionRow>> {
                 version: name,
                 verdicts: s.verdicts,
                 decisions: s.decisions,
-                decisions_full_mcdc: s.decisions_full_mcdc,
-                conditions_proved: s.conditions_proved,
-                conditions_gap: s.conditions_gap,
+                // What an older version called proved is a gap that isn't verified.
+                conditions_gap: s.conditions_gap.saturating_add(s.conditions_proved),
+                conditions_not_verified: s
+                    .conditions_not_verified
+                    .saturating_add(s.conditions_proved),
                 conditions_dead: s.conditions_dead,
                 source_files: s.source_files,
             },
@@ -127,14 +130,18 @@ pub fn render_pages_index(rows: &[VersionRow]) -> RenderResult {
     body.push_str(
         "<p class=\"muted\">Each release's MC/DC dashboard, newest first. Δ is versus the next-older release shown.</p>\n",
     );
+    let _ = writeln!(
+        body,
+        "<p><strong>{}</strong></p>",
+        escape(crate::data::NOT_VERIFIED)
+    );
     body.push_str("<table>\n<thead><tr>");
     for h in [
         "release",
         "verdicts",
         "decisions",
-        "full MC/DC",
-        "proved",
         "gap",
+        "not verified (part of gap)",
         "dead",
         "source files",
     ] {
@@ -152,17 +159,12 @@ pub fn render_pages_index(rows: &[VersionRow]) -> RenderResult {
         );
         cell(&mut body, row.verdicts, prev.map(|p| p.verdicts));
         cell(&mut body, row.decisions, prev.map(|p| p.decisions));
-        cell(
-            &mut body,
-            row.decisions_full_mcdc,
-            prev.map(|p| p.decisions_full_mcdc),
-        );
-        cell(
-            &mut body,
-            row.conditions_proved,
-            prev.map(|p| p.conditions_proved),
-        );
         cell(&mut body, row.conditions_gap, prev.map(|p| p.conditions_gap));
+        cell(
+            &mut body,
+            row.conditions_not_verified,
+            prev.map(|p| p.conditions_not_verified),
+        );
         cell(
             &mut body,
             row.conditions_dead,

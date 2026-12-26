@@ -7,6 +7,18 @@
   "required": ["schema", "witness_version", "module", "overall", "decisions", "trace_health"],
   "additionalProperties": false,
   "properties": {
+    "not_verified": {
+      "description": "v0.46.5 (#358): present when at least one condition in this report has the reason `not_verified`; says what witness can't tell. Show it next to the result.",
+      "type": "string"
+    },
+    "nothing_measured": {
+      "description": "v0.46.5 (REQ-079): present only when the report says nothing about the tests: no branches or decisions in the module, or none of them recorded in this run; says why.",
+      "type": "string"
+    },
+    "incomplete": {
+      "description": "v0.46.5 (REQ-079): present only when part of the run is missing (trace memory full, or a call that did not return); says what. No decision counts as full MC/DC then.",
+      "type": "string"
+    },
     "schema": {
       "description": "Schema URL identifying this document. Always equal to the URL `https://pulseengine.eu/witness-mcdc/v3`.",
       "type": "string",
@@ -83,6 +95,11 @@
           "description": "v0.12.0 — inlined call-site context. When the source decision was reconstructed from an inlined-subroutine instance (e.g. `is_safe()` inlined from `validate.rs:5`), this field carries the call site coordinates so reviewers can disambiguate two Decisions that share the same `source_file` / `source_line` but originate from different physical call sites. Absent when the decision is at top level or DWARF didn't supply inlining info.",
           "$ref": "#/$defs/InlineContext"
         },
+        "inline_chain": {
+          "description": "v0.41 (#182, REQ-065) — the decision's full inlined call chain, outermost to innermost, taken from its rows. `inline_context` is the leaf; the first frame is the user's own call site, which the per-file rollup books the decision to. Absent when no row carried a chain.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/InlineContext" }
+        },
         "conditions": {
           "description": "Per-condition verdicts in evaluation order (index 0..N-1).",
           "type": "array",
@@ -92,6 +109,10 @@
           "description": "Read-only view of every observed condition vector + outcome for this decision.",
           "type": "array",
           "items": { "$ref": "#/$defs/RowView" }
+        },
+        "outcome_note": {
+          "description": "v0.46.5: a sentence for people, present when the outcomes in `truth_table` were derived from the branches. Such an outcome can be wrong (#358). Absent when they are the return value of the function.",
+          "type": "string"
         },
         "status": { "$ref": "#/$defs/DecisionStatus" },
         "br_table_audit": {
@@ -104,9 +125,9 @@
           "items": { "$ref": "#/$defs/PerContextVerdict" }
         },
         "status_reason": {
-          "description": "#352 — machine-readable reason `status` was capped below what the row pairs alone give. `unobserved_tail_conditions`: the decision's last operand produces its value and has no branch, so witness never observes it; the decision is capped at `partial`. Absent when nothing was capped.",
+          "description": "#352 — machine-readable reason `status` was capped below what the row pairs alone give. `unobserved_tail_conditions`: the decision's last operand produces its value and has no branch, so witness never observes it; the last operand is not measured. `not_verified` (v0.46.5): every branch has its pair of rows, but witness can't tell whether every condition in the source was shown. Absent otherwise.",
           "type": "string",
-          "enum": ["unobserved_tail_conditions"]
+          "enum": ["unobserved_tail_conditions", "not_measured", "not_verified"]
         },
         "unobserved_tail_conditions": {
           "description": "#352 — number of trailing short-circuit operands witness cannot observe. Absent when 0.",
@@ -245,9 +266,9 @@
           "$ref": "#/$defs/GapClosure"
         },
         "reason": {
-          "description": "#352 — machine-readable reason a condition is not `proved`. `outcome_unverified`: a row pair that differs on this condition exists, but at least one of its rows has no observed decision outcome, so independent effect cannot be certified. Absent otherwise.",
+          "description": "#352 — machine-readable reason a condition is not `proved`. `outcome_unverified`: a row pair that differs on this condition exists, but at least one of its rows has no observed decision outcome, so independent effect cannot be certified. `not_verified` (v0.46.5): the tests took this branch both ways (a `br_table` arm: they took it), but witness can't tell whether every condition in the source was shown. Absent otherwise.",
           "type": "string",
-          "enum": ["outcome_unverified"]
+          "enum": ["outcome_unverified", "not_verified"]
         }
       }
     },
@@ -301,7 +322,7 @@
           "additionalProperties": false
         },
         "outcome": {
-          "description": "Decision outcome when observed. `null` when the decision was reached but the boolean result was not observed (e.g. function panicked or returned mid-chain).",
+          "description": "Decision outcome. Often derived from the branches and possibly wrong: see `outcome_note` of the decision. `null` when the decision was reached but the boolean result was not observed (e.g. function panicked or returned mid-chain).",
           "type": ["boolean", "null"]
         },
         "inline_context": {
@@ -316,16 +337,16 @@
       }
     },
     "TraceHealth": {
-      "description": "Health of the per-row capture path. Reporters MUST refuse to emit MC/DC verdicts when `overflow` is true.",
+      "description": "Health of the per-row capture path. When `overflow` is true, witness marks the report `incomplete`, counts no decision as full and exits with 1.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "overflow": {
-          "description": "True if any per-condition counter saturated between row markers (degenerate condition: a row evaluated the same condition more than once).",
+          "description": "True if the trace memory was full, so records are missing. Up to v0.46.4 no real run set it.",
           "type": "boolean"
         },
         "rows": {
-          "description": "Total rows captured across all decisions.",
+          "description": "The calls made with `--invoke`, or the rows a harness reported. Not the number of truth-table rows: count the entries in `truth_table` for that.",
           "type": "integer",
           "minimum": 0
         },
@@ -347,6 +368,26 @@
           "description": "v0.9.8 — number of Wasm memory pages the instrumented module allocates for its trace buffer (default 16 = 1 MiB).",
           "type": "integer",
           "minimum": 0
+        },
+        "records_lost": {
+          "description": "v0.46.5: trace records that found no room. Absent when 0; absent with `overflow` true means that the number is not known.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "aborted_calls": {
+          "description": "v0.46.5: names of the invocations that did not return. Absent when none is known.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "not_measured": {
+          "description": "v0.46.5: functions (index in the module, name and reason) whose decisions get no result, because witness doesn't see or can't record all of their branches. Their decisions have no rows. Absent when there is none.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "trace_format": {
+          "description": "v0.46.5: format of the trace records the module wrote. Absent up to v0.46.4: a condition can then be recorded wrongly, and witness marks an MC/DC report with such rows `incomplete`.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     }
