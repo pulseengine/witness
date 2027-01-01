@@ -39,7 +39,7 @@ jobs:
       - name: Self-hosted runners use the push / same-repo PR allowlist
         run: tools/check-runner-guard.sh
       - name: Planted denylist guard must fail the runner-guard check
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: runner-guard-denylist
@@ -87,7 +87,7 @@ jobs:
       - name: rivet validate
         run: rivet validate
       - name: Planted broken artifact must fail rivet validate
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: rivet-broken-link
@@ -115,7 +115,7 @@ jobs:
       - name: Fixture validates against its declared schema
         run: python3 tools/check_report_schemas.py tests/fixtures/report-schema
       - name: Planted undeclared property must fail validation
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: report-schema-extra-property
@@ -139,7 +139,7 @@ jobs:
           working-directory: crates/witness-mcdc-checker
           args: '--harness pair_kernel_r4_c5 --harness pair_kernel_r8_c6'
       - name: Planted kernel mutants must each fail the proof
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: kani-mutant-outcome-check kani-mutant-compat-loop kani-mutant-preference kani-mutant-completeness
@@ -198,7 +198,7 @@ jobs:
       # #405: a shim predicate that accepts any module with code must fail
       # the lookalike test (plant control shim-predicate-accepts-any-code).
       - name: Planted shim-predicate mutant must fail the lookalike test
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: shim-predicate-accepts-any-code
@@ -295,7 +295,7 @@ jobs:
       - name: Audit all lockfiles
         run: tools/audit-lockfiles.sh "$RUNNER_TEMP/cargo-audit/bin/cargo-audit"
       - name: Planted lockfile controls must each fail
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         env:
           CARGO_AUDIT: ${{ runner.temp }}/cargo-audit/bin/cargo-audit
         with:
@@ -352,7 +352,7 @@ jobs:
 
       # Upload before the gate, and with `always()`, so a failing threshold
       # still publishes the data you need to see WHICH lines regressed.
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         if: (always()) && github.event.pull_request.head.repo.fork != true
         with:
           files: lcov.info
@@ -435,7 +435,7 @@ jobs:
             witness-overview.txt
             witness-run.json
             sample.instrumented.wasm.witness.json
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: wasm-bytecode.lcov.info
           flags: wasm-bytecode
@@ -489,7 +489,7 @@ jobs:
             "$GITHUB_WORKSPACE/crates/witness-component/target/wasm32-wasip2/release/witness_component.wasm" \
             tests/fixtures/recheck/suite/leap_year tests/fixtures/recheck/suite/state_machine
       - name: Planted component control must fail
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         env:
           WITNESS_COMPONENT: ${{ github.workspace }}/crates/witness-component/target/wasm32-wasip2/release/witness_component.wasm
         with:
@@ -582,7 +582,7 @@ jobs:
       # #358: the check must go red when the value-tail probe's condition
       # index is off by one (plant control truth-table-tail-index-shift).
       - name: Planted off-by-one tail probe and verdict lock drift must each fail
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         env:
           VERDICT_EVIDENCE: ${{ github.workspace }}/build/verdict-evidence
         with:
@@ -673,7 +673,7 @@ jobs:
       - name: Recheck the committed fixture in O2 verify mode (--strict, expected key; must pass)
         run: '"$WITNESS" recheck --strict tests/fixtures/recheck/suite --expect-key tests/fixtures/recheck/expected-signer.pub'
       - name: Planted tamperings must each fail recheck
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         with:
           manifest: ci-controls.toml
           only: recheck-deleted-run-json recheck-flipped-module-byte recheck-gap-edited-to-proved recheck-inventory-absent-file recheck-resigned-fresh-key recheck-predicate-differs-from-signed recheck-run-edited-report-rederived
@@ -736,7 +736,7 @@ jobs:
           expect 2 tools/witness-wasm.sh recheck tests/fixtures/recheck/suite --expect-key tests/fixtures/recheck/suite/leap_year/run.json || fail=1
           exit "$fail"
       - name: Planted tamperings must each fail the wasip2 recheck
-        uses: pulseengine/plant@1cda8c9afe5c00a7d21d82ecb3729a813234c892 # pre-1.0, adds action.yml (plant#3)
+        uses: pulseengine/plant@a679f5fbd4236ee030e45aa5f87e906e3e0648b3 # pre-1.0, adds action.yml (plant#3)
         env:
           WITNESS: ${{ github.workspace }}/tools/witness-wasm.sh
           WITNESS_WASM: ${{ github.workspace }}/target/wasm32-wasip2/release/witness.wasm
